@@ -1,0 +1,76 @@
+{
+  "name": "dsh-wechat-remote",
+  "version": "0.3.0",
+  "description": "Drive a DeepSeek Harness agent from personal WeChat over the iLink Bot API: QR pairing from inside DSH, two-way chat, session and workspace switching, and approvals answered on the phone. · 用微信遥控 DSH 干活：扫码绑定、双向对话、切会话/工作区、手机审批。",
+  "type": "module",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek",
+    "deepseek-harness",
+    "harness",
+    "cordis",
+    "wechat",
+    "weixin",
+    "ilink",
+    "channel",
+    "remote",
+    "approval",
+    "mobile"
+  ],
+  "engines": {
+    "node": ">=22.13.0",
+    "dsh": ">=0.2.1-rc.1 <0.3.0-0"
+  },
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "vendor",
+    "bin",
+    "assets",
+    "cordis.patch.yml",
+    "README.md",
+    "THIRD-PARTY-NOTICES.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "DISCLAIMER.md"
+  ],
+  "bin": {
+    "dsh-wechat-remote": "bin/install.mjs"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\"",
+    "login": "node bin/login.mjs",
+    "install:desktop": "node bin/install.mjs --profile desktop"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.18.4",
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^0.12.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/oldfe12138/dsh-wechat-bot.git"
+  },
+  "homepage": "https://github.com/oldfe12138/dsh-wechat-bot#readme",
+  "bugs": {
+    "url": "https://github.com/oldfe12138/dsh-wechat-bot/issues"
+  }
+}

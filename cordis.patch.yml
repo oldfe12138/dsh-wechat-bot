@@ -1,0 +1,17 @@
+# Bundle patch for dsh-wechat-remote.
+#
+# `id` is the stable identity of this row: reloading the plugin must reuse it, or
+# the loader mounts the same code twice and two long-poll loops consume every
+# inbound message a second time (duplicate replies, duplicate tool calls).
+#
+# `disabled` guards the other half of that hazard: when the profile lists this
+# package directly (a manual `dsh plugin add`) *and* the bundle patch inserts it,
+# every other row carrying the same package name is switched off so only this one
+# mounts.
+- insert:
+    - id: dsh-wechat-remote
+      name: dsh-wechat-remote
+      config:
+        enabled: true
+        allowedSenders: []
+      disabled: !!js "[...ctx.loader.entries()].some((e) => e.options.name === 'dsh-wechat-remote' && e.options.id !== 'dsh-wechat-remote' && !e.disabled)"

@@ -1,0 +1,28 @@
+# Ready-to-copy catalog entry for the DSH plugin market.
+#
+# Where it goes:  awesome-dsh-plugin/awesome-dsh-plugin
+#                 data/plugins/oldfe12138__dsh-wechat-bot.yml
+#
+# Replace every oldfe12138 / dsh-wechat-bot below with the real GitHub account and repository.
+# Keep the file name and the `name:` field in step; the site copies `name` verbatim.
+#
+# Rules that bite (see docs/14-上架插件市场.md for the full checklist):
+#   * `description.en` must not contain ": " (colon + space) — YAML would nest it.
+#   * one pull request may add at most three entries.
+#   * the tarball name must not carry a version when the URL uses `latest/download/`,
+#     otherwise the next release 404s.
+
+url: https://github.com/oldfe12138/dsh-wechat-bot
+name: oldfe12138/dsh-wechat-bot
+category: remote
+description:
+  en: >-
+    Remote-control a DeepSeek Harness agent from personal WeChat. Pair by QR from inside
+    DSH without a terminal, chat both ways, switch sessions and workspaces, answer approval
+    prompts and multi-select questions from the phone, queue a second message while a turn
+    runs, and receive the files the agent produced.
+  zh: >-
+    用个人微信遥控 DeepSeek Harness 干活。在 DSH 里扫码配对、无需终端；双向对话、切换会话与
+    工作区；在手机上批准权限与多选问答；回合进行中可以先排队再接力；agent 产出的文件能收回来。
+icon: https://raw.githubusercontent.com/oldfe12138/dsh-wechat-bot/main/assets/icon.png
+tarball: https://github.com/oldfe12138/dsh-wechat-bot/releases/latest/download/dsh-wechat-remote.tgz

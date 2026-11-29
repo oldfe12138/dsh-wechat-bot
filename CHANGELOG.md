@@ -1,0 +1,83 @@
+# Changelog
+
+All notable changes to this project. The format loosely follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version follows
+semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
+never silently changes what an existing command means.
+
+## [0.3.0] — unreleased
+
+### Added
+
+- **Pairing without a terminal.** `/wechat-pair` runs in any Harness chat, asks WeChat for a
+  QR, writes it to `~/.dsh/dsh-wechat/pairing/qr-<time>.png` (8 minutes of validity) and
+  restarts the transport on the new account once the scan lands. A plugin installed from the
+  market may never see a shell, so `node bin/login.mjs` is no longer the only way in.
+- Market metadata: `icon`, `engines.dsh` and a broader `keywords` list, so the market can show
+  a real icon and a compatibility line.
+
+### Changed
+
+- `@deepseek-ai/dsh-agent` is no longer declared as an (optional) peer: the plugin only talks
+  to `ctx` services, and a prerelease peer range turns into `ERESOLVE` for users on a
+  different patch. The compatibility claim now lives in `engines.dsh`.
+
+## [0.2.0] — unreleased
+
+Everything below was verified against a live DSH desktop host (`0.2.1-rc.2`) with a
+paired personal WeChat account, except where an item says "untested".
+
+### Added
+
+- **Approvals on the phone.** `approval/request` is claimed ahead of the host's own
+  answerer, so a prompt that would have waited for a desktop click can be answered
+  with `1` (allow once) or `2` (reject) in the chat. `approvalSurface` chooses
+  `both` (default), `wechat` or `desktop`; answering in WeChat withdraws the
+  desktop card instead of leaving it on screen.
+- **Questions on the phone.** `user-questions/request` is relayed, single or
+  multi-select, answered by number (`1`, `1,3`) or with free text.
+- **Queueing.** A message sent while a turn runs gets the current progress and a
+  `1` queue / `2` drop question; silence queues it. Queued turns drain one at a
+  time with a `▶ 接着做排队中的这条` prefix. `/queue` lists, `/drop <n>` removes.
+  None of this is persisted: a restart does not replay stale turns.
+- **Workspaces from the chat.** `/ws` lists the host's registered workspaces,
+  `/ws <n>` switches (the current session is dropped, the next opens in the new
+  folder, the old one stays reachable through `/use`), `/ws <path>` takes a folder,
+  `/ws 0` returns to the host default.
+- **Deliverables back into the chat.** A fenced code block over `codeFileMinChars`
+  is written to `<workspace>/.wechat-outbox/` and uploaded, leaving a one-line
+  placeholder; `/send <path>` pushes any local file up to 25 MiB.
+- **Inbound attachments.** Images, files, voice notes and videos are decrypted
+  into `<workspace>/.wechat-inbox/` and handed to the agent as absolute paths; a
+  failed download becomes a sentence in the conversation.
+- **`/config`.** Read and write the operator settings from the chat, validated by
+  the same schemastery schema the loader uses. This replaces the planned Web
+  settings card; [docs/11-配置与设置页.md](docs/11-配置与设置页.md) records why.
+- **`/diag`** reports login, polling, cursor, the last failure, the allowlist, the
+  approval mode and this session's host approval policy, the model route and how
+  many messages went out today.
+- **Safety rails.** Per-send interval with jitter, a rolling window, a daily
+  ceiling, exponential backoff that gives up after 8 consecutive failures, and a
+  window on proactive pushes. `errcode -14` is treated as an expired session
+  (`/diag` says so) rather than a ban.
+
+### Changed
+
+- Sessions are created through `sessionController`, which assembles the preset,
+  admits prompt content and resolves the model; the raw `agents` registry stays as
+  a fallback for hosts without it. This is what made turns actually run — see
+  [docs/07-模型路由与传输失败.md](docs/07-模型路由与传输失败.md).
+- A remembered session the host refuses to reopen is replaced and the message is
+  retried once, instead of failing the turn.
+- The model route falls back to a provider the host can actually list models for,
+  rather than trusting `agentDefaultModel.currentSelection()`.
+
+### Fixed
+
+- Every reply was sent twice (the bridge delivered the turn text and the runtime
+  delivered it again while adding attachments); only the runtime delivers now.
+- The desktop approval card no longer stays on screen after the phone answers.
+- `1` typed while an approval is pending is consumed as the answer instead of
+  becoming a queued message behind the running turn.
+- Replies are flattened out of Markdown before chunking, so `**bold**` does not
+  arrive as asterisks and a fence boundary is never cut mid-marker.

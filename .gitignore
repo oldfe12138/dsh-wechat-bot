@@ -1,0 +1,10 @@
+node_modules/
+.refs/
+*.log
+.DS_Store
+.wechat-inbox/
+.wechat-outbox/
+.probe/
+.asar-out/
+*.tgz
+.npm-cache/
