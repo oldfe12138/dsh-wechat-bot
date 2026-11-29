@@ -34,6 +34,7 @@ import { toPlainText } from './bridge/markdown.js'
 import { formatBytes, MAX_OUTBOUND_FILE_BYTES, planCodeFiles, resolveSendPath, timestamp } from './bridge/outbox.js'
 import { createInboundMedia, describeAttachment } from './media/inbound.js'
 import { createPairing, QR_TTL_MS } from './pairing.js'
+import { registerWebRoutes } from './web/routes.js'
 import { CDN_BASE_URL } from '../vendor/openclaw-weixin/auth/accounts.js'
 import path from 'node:path'
 
@@ -176,6 +177,8 @@ export class Runtime {
     this.draining = new Set()
     /** @type {Set<string>} conversations with a turn accepted but not yet reported busy. */
     this.inflight = new Set()
+    /** @type {ReturnType<typeof setTimeout> | null} pending retry that waits for the web server. */
+    this.webRetry = null
   }
 
   /** Load settings, create state directories, connect if paired. Idempotent. */
@@ -214,6 +217,7 @@ export class Runtime {
     // point is to run when no account exists yet.
     this.pairing = createPairing({ logger: this.logger })
     this.#registerHostCommands()
+    this.#registerWebRoutes()
 
     const account = await pickAccount(this.config.accountId)
     if (account === null) {
@@ -336,7 +340,9 @@ export class Runtime {
         commands.register({
           name: 'wechat-pair',
           description: '生成二维码，把个人微信绑定到这个 DSH（扫码后自动开始收发，不需要终端）',
-          input: { hint: '' },
+          // The host rejects an empty hint (`command "wechat-pair" input hint must not be
+          // empty`), which silently cost us the command once. Keep it short but real.
+          input: { hint: '回车即可生成二维码' },
           handler: async () => {
             try {
               const { pngPath, minutes } = await this.pairWithWeChat()
@@ -376,10 +382,121 @@ export class Runtime {
     return { pngPath, qrcodeUrl, minutes }
   }
 
+  /**
+   * Publish the settings page routes, waiting briefly for the host's web server.
+   *
+   * The Web composition registers `webServer` while the plugin tree boots, so the first
+   * attempt can legitimately find nothing. A profile without a web server (headless, tui)
+   * never provides one, which is why this gives up quietly instead of failing the plugin.
+   *
+   * @param {number} [attempt]
+   */
+  #registerWebRoutes(attempt = 0) {
+    const webServer = this.ctx.get?.('webServer')
+    if (typeof webServer?.register !== 'function') {
+      if (attempt >= 20) {
+        this.logger.info('this host has no web server: the WeChat settings tab stays hidden (slash commands still work)')
+        return
+      }
+      const timer = setTimeout(() => {
+        if (this.state === 'running') this.#registerWebRoutes(attempt + 1)
+      }, 250)
+      timer.unref?.()
+      this.webRetry = timer
+      return
+    }
+    try {
+      this.disposers.push(registerWebRoutes({ webServer, runtime: this, logger: this.logger }))
+      this.logger.info('served the WeChat settings tab routes under /dsh-wechat')
+    } catch (error) {
+      this.logger.warn?.(`could not serve the settings tab: ${String(error?.message ?? error)}`)
+    }
+  }
+
+  /**
+   * Everything the settings page shows, as JSON.
+   *
+   * Deliberately excludes the bot token and the cookie cursor: the page only needs to know
+   * whether it is paired, on which account, and what the settings currently are.
+   */
+  webStatus() {
+    const settings = SETTING_KEYS.map(({ key, label }) => {
+      const described = describeSetting(key)
+      return {
+        key,
+        label,
+        type: described?.type ?? 'string',
+        default: described?.default,
+        description: described?.description ?? '',
+        value: this.config[key],
+        live: LIVE_SETTING_KEYS.has(key),
+        ...(Array.isArray(described?.options) ? { options: described.options } : {}),
+      }
+    })
+    return {
+      version: PLUGIN_VERSION,
+      state: this.state,
+      enabled: this.config.enabled,
+      stateRoot: STATE_ROOT,
+      account: this.client?.status() ?? null,
+      allowedSenders: this.config.allowedSenders,
+      lastError: this.lastError,
+      route: this.lastRoute ?? null,
+      settings,
+      pairing: {
+        inFlight: this.pairing?.inFlight === true,
+        qrPath: this.webQrPath(),
+        expiresInMs: this.pairing?.expiresInMs ?? 0,
+      },
+    }
+  }
+
+  /** The QR waiting for a scan, or null when nothing is pending. */
+  webQrPath() {
+    return this.pairing?.qrPath ?? null
+  }
+
+  /**
+   * Start a pairing from the settings page.
+   * @returns {Promise<{pngPath: string, expiresInMs: number}>}
+   */
+  async webPair() {
+    const { pngPath } = await this.pairWithWeChat()
+    return { pngPath, expiresInMs: QR_TTL_MS }
+  }
+
+  /**
+   * Apply one setting from the settings page.
+   *
+   * Same path `/config` takes: schemastery validates the whole object, the value is
+   * persisted, and the pieces that are read on every message pick it up immediately.
+   *
+   * @param {string} key
+   * @param {unknown} value
+   * @returns {Promise<{ key: string, value: unknown, live: boolean }>}
+   */
+  async webConfigure(key, value) {
+    const known = SETTING_KEYS.some((entry) => entry.key === key)
+    if (!known) throw new Error(`没有「${String(key)}」这个配置项`)
+    const next = applySetting(this.config, key, value)
+    const applied = next[key]
+    this.config[key] = applied
+    await writeSettings({ [key]: applied }).catch((error) => {
+      this.logger.error(`could not persist ${key}: ${String(error)}`)
+    })
+    if (key === 'allowedSenders') this.allowlist?.setAll(applied)
+    if (key === 'pairingCode') this.allowlist?.setPairingCode(applied)
+    return { key, value: applied, live: LIVE_SETTING_KEYS.has(key) }
+  }
+
   /** Close the transport and let queued work finish. Safe to call twice. */
   async stop() {
     if (this.state === 'stopped') return
     this.state = 'stopped'
+    if (this.webRetry !== null) {
+      clearTimeout(this.webRetry)
+      this.webRetry = null
+    }
     await this.client?.stop().catch(() => {})
     await this.scheduler?.drain().catch(() => {})
     this.interactions?.cancelAll()

@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+
+// `$DSH_HOME` is read when the paths module loads, so it has to be set first.
+const home = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-wechat-web-'))
+process.env.DSH_HOME = home
+
+const { registerWebRoutes, WEB_HEADER, WEB_PREFIX } = await import('../src/web/routes.js')
+const { apply } = await import('../src/index.js')
+const { Config } = await import('../src/config.js')
+
+/** A response double that records what the route wrote. */
+function fakeResponse() {
+  const state = { status: 0, headers: {}, body: null }
+  return {
+    state,
+    headersSent: false,
+    writeHead(status, headers) {
+      state.status = status
+      state.headers = headers ?? {}
+      this.headersSent = true
+    },
+    end(body) {
+      state.body = body === undefined ? null : body
+    },
+    json() {
+      return JSON.parse(String(state.body ?? 'null'))
+    },
+  }
+}
+
+/** @param {object} options */
+function fakeWebServer() {
+  const routes = new Map()
+  return {
+    routes,
+    register(route) {
+      routes.set(route.path, route)
+      return () => routes.delete(route.path)
+    },
+  }
+}
+
+/** @param {string} method */
+function request(method, { body, headers } = {}) {
+  return { method, headers: { [WEB_HEADER]: '1', ...(headers ?? {}) }, body }
+}
+
+test('the status route answers the settings page and refuses strangers', async () => {
+  const webServer = fakeWebServer()
+  const runtime = { webStatus: () => ({ version: '0.0.0-test', settings: [] }) }
+  const dispose = registerWebRoutes({ webServer, runtime, logger: {} })
+  assert.deepEqual([...webServer.routes.keys()], [`${WEB_PREFIX}/status`, `${WEB_PREFIX}/qr.png`, `${WEB_PREFIX}/pair`, `${WEB_PREFIX}/config`])
+
+  const route = webServer.routes.get(`${WEB_PREFIX}/status`)
+  const ok = fakeResponse()
+  route.handler(request('GET'), ok)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(ok.state.status, 200)
+  assert.equal(ok.json().version, '0.0.0-test')
+
+  const noHeader = fakeResponse()
+  route.handler({ method: 'GET', headers: {} }, noHeader)
+  assert.equal(noHeader.state.status, 403, 'a request without the plugin header is refused')
+
+  const crossSite = fakeResponse()
+  route.handler(request('GET', { headers: { 'sec-fetch-site': 'cross-site' } }), crossSite)
+  assert.equal(crossSite.state.status, 403)
+
+  dispose()
+  assert.equal(webServer.routes.size, 0, 'the disposer removes every route, so a reload cannot collide')
+})
+
+test('pairing reports the PNG or the reason it did not start', async () => {
+  const webServer = fakeWebServer()
+  let calls = 0
+  const runtime = {
+    webQrPath: () => null,
+    async webPair() {
+      calls += 1
+      if (calls === 1) return { pngPath: 'C:\\tmp\\qr.png', expiresInMs: 480000 }
+      throw new Error('已经有一个二维码在等扫码了')
+    },
+  }
+  registerWebRoutes({ webServer, runtime, logger: {} })
+  const route = webServer.routes.get(`${WEB_PREFIX}/pair`)
+
+  const first = fakeResponse()
+  route.handler(request('POST'), first)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(first.state.status, 200)
+  assert.equal(first.json().pngPath, 'C:\\tmp\\qr.png')
+
+  const second = fakeResponse()
+  route.handler(request('POST'), second)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(second.state.status, 409)
+  assert.match(second.json().error, /二维码/)
+
+  const wrongMethod = fakeResponse()
+  route.handler(request('GET'), wrongMethod)
+  assert.equal(wrongMethod.state.status, 405)
+})
+
+test('the QR route serves the pending image and 404s without one', async () => {
+  const webServer = fakeWebServer()
+  const dir = path.join(home, 'pairing')
+  await fs.mkdir(dir, { recursive: true })
+  const png = path.join(dir, 'qr.png')
+  await fs.writeFile(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+
+  const runtime = { webQrPath: () => png }
+  registerWebRoutes({ webServer, runtime, logger: {} })
+  const route = webServer.routes.get(`${WEB_PREFIX}/qr.png`)
+
+  const found = fakeResponse()
+  route.handler(request('GET'), found)
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(found.state.status, 200)
+  assert.equal(found.state.headers['content-type'], 'image/png')
+
+  const empty = fakeResponse()
+  const other = fakeWebServer()
+  registerWebRoutes({ webServer: other, runtime: { webQrPath: () => null }, logger: {} })
+  other.routes.get(`${WEB_PREFIX}/qr.png`).handler(request('GET'), empty)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(empty.state.status, 404)
+})
+
+test('config writes go through the runtime and report failures as 400', async () => {
+  const webServer = fakeWebServer()
+  const saved = []
+  const runtime = {
+    async webConfigure(key, value) {
+      if (key === 'bogus') throw new Error('没有「bogus」这个配置项')
+      saved.push({ key, value })
+      return { key, value, live: true }
+    },
+  }
+  registerWebRoutes({ webServer, runtime, logger: {} })
+  const route = webServer.routes.get(`${WEB_PREFIX}/config`)
+
+  const ok = fakeResponse()
+  route.handler(request('POST', { body: JSON.stringify({ key: 'maxMessageLength', value: 900 }) }), ok)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(ok.state.status, 200)
+  assert.deepEqual(saved, [{ key: 'maxMessageLength', value: 900 }])
+
+  const refused = fakeResponse()
+  route.handler(request('POST', { body: JSON.stringify({ key: 'bogus', value: 1 }) }), refused)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(refused.state.status, 400)
+  assert.match(refused.json().error, /bogus/)
+
+  const malformed = fakeResponse()
+  route.handler(request('POST', { body: '{not json' }), malformed)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(malformed.state.status, 400)
+})
+
+/**
+ * A Cordis stand-in for the Host services this plugin looks up. `webServer` is the one
+ * under test here; the rest either do not exist without a login or are static.
+ */
+function fakeContext() {
+  const routes = new Map()
+  const lines = []
+  const record = (level) => (message) => lines.push(`${level}:${message}`)
+  return {
+    lines,
+    routes,
+    ctx: {
+      logger: { info: record('info'), warn: record('warn'), error: record('error') },
+      get(name) {
+        if (name === 'webServer') {
+          return {
+            register(route) {
+              routes.set(route.path, route)
+              return () => routes.delete(route.path)
+            },
+          }
+        }
+        if (name === 'commands') return { register: () => () => {} }
+        return undefined
+      },
+      effect(factory) {
+        const disposer = factory()
+        return () => disposer?.()
+      },
+      on() {
+        return () => {}
+      },
+    },
+  }
+}
+
+test('a running plugin serves the tab and reflects config writes', async () => {
+  const { ctx, routes, lines } = fakeContext()
+  const runtime = apply(ctx, Config({}))
+  await new Promise((resolve) => setTimeout(resolve, 120))
+
+  assert.ok(routes.has(`${WEB_PREFIX}/status`), 'the settings tab needs its status route')
+  assert.ok(
+    lines.some((line) => line.includes('settings tab')),
+    'the journal should say the tab is being served',
+  )
+
+  const status = runtime.webStatus()
+  assert.equal(status.version, runtime.status().version)
+  const keys = status.settings.map((setting) => setting.key)
+  assert.ok(keys.includes('approvalMode'))
+  const mode = status.settings.find((setting) => setting.key === 'approvalMode')
+  assert.deepEqual(mode.options, ['ask', 'allow-readonly', 'all'], 'a union is rendered as a dropdown')
+  assert.equal(mode.live, true)
+
+  const result = await runtime.webConfigure('maxMessageLength', 900)
+  assert.equal(result.value, 900)
+  assert.equal(runtime.config.maxMessageLength, 900)
+  const saved = JSON.parse(await fs.readFile(path.join(home, 'dsh-wechat', 'config.json'), 'utf8'))
+  assert.equal(saved.maxMessageLength, 900, 'the write reaches the same file /config writes')
+
+  await assert.rejects(() => runtime.webConfigure('nope', 1), /没有/)
+  await assert.rejects(() => runtime.webConfigure('approvalMode', 'sometimes'), /approvalMode/)
+
+  await runtime.stop()
+  assert.equal(routes.size, 0, 'stopping removes the routes')
+})

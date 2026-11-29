@@ -4,7 +4,7 @@
 
 Drive a [DeepSeek Harness](https://github.com/deepseek-ai) agent from personal WeChat: scan a QR code, send a message, watch the agent work on the machine at home, answer its approval prompts from your phone, and get the file it produced back in the chat.
 
-> Status: **M7 — packaged.** Transport, pairing, the session bridge, approvals, in-chat queueing, the return leg (long code blocks become files, `/send <path>`), inbound attachments and `/config` all work on a live host. `/wechat-pair` in the Harness UI gives you the QR without a terminal. The package is ready for the plugin market — [docs/14-上架插件市场.md](docs/14-上架插件市场.md) is the submission kit. Slash commands (`/new` `/list` `/use` `/status` `/cancel` `/send` `/ws` `/queue` `/drop` `/config` `/diag` `/help`) answer without spending tokens. See [docs/11-配置与设置页.md](docs/11-配置与设置页.md) for why `/config` replaced the Web settings card, and [docs/04-M3-会话桥接.md](docs/04-M3-会话桥接.md), [docs/05-M4-审批与问答.md](docs/05-M4-审批与问答.md), [docs/08-并发消息与排队.md](docs/08-并发消息与排队.md), [docs/09-产物与文件回传.md](docs/09-产物与文件回传.md), [docs/10-入站媒体.md](docs/10-入站媒体.md) for what was verified on a live host.
+> Status: **M7 — packaged.** Transport, pairing, the session bridge, approvals, in-chat queueing, the return leg (long code blocks become files, `/send <path>`), inbound attachments, `/config` and a **设置 → 微信 tab** all work on a live host. Pairing and configuration happen in DSH itself now: the settings tab shows the QR, the connection state and every config key, so a market install needs no terminal at all (`/wechat-pair` and `/config` remain for chat-only setups). See [docs/15-设置页.md](docs/15-设置页.md) for the tab, [docs/11-配置与设置页.md](docs/11-配置与设置页.md) for why `/config` came first, and [docs/04-M3-会话桥接.md](docs/04-M3-会话桥接.md), [docs/05-M4-审批与问答.md](docs/05-M4-审批与问答.md), [docs/08-并发消息与排队.md](docs/08-并发消息与排队.md), [docs/09-产物与文件回传.md](docs/09-产物与文件回传.md), [docs/10-入站媒体.md](docs/10-入站媒体.md), [docs/14-上架插件市场.md](docs/14-上架插件市场.md) for the rest. Slash commands (`/new` `/list` `/use` `/status` `/cancel` `/send` `/ws` `/queue` `/drop` `/config` `/diag` `/help`) answer without spending tokens.
 
 > **个人自用项目 / A personal tool.** 这个插件是作者自己用的工具，顺手开源：没有商业支持、
 > 没有可用性承诺、没有安全审计。**请只在你自己的账号和自己的机器上使用**；因使用本项目造成的
@@ -36,8 +36,8 @@ From the plugin market (once listed), or from npm:
 
 ```bash
 dsh plugin --profile <profile> add dsh-wechat-remote
-# restart DSH, then in any Harness chat:
-/wechat-pair                # 二维码写到 ~/.dsh/dsh-wechat/pairing/qr-*.png
+# restart DSH, then either open Settings → 微信 and press "生成二维码",
+# or run /wechat-pair in any Harness chat
 ```
 
 From a checkout:
@@ -57,9 +57,18 @@ After pairing, message the bot from WeChat once. The first sender is remembered 
 
 Uninstall with `node bin/install.mjs --uninstall`; credentials and settings stay in `~/.dsh/dsh-wechat/` until you delete that directory.
 
+## Settings tab
+
+With the Web GUI there is a **微信** tab in DSH settings (`settings.section`, after Plugins). It covers the two things that otherwise need a terminal or a slash command:
+
+- **Pairing** — press 生成二维码 and the page shows the QR itself, with the time left; the scan is picked up in the background and the transport restarts on the new account. Same flow as `/wechat-pair`.
+- **State and settings** — connection state, account, today's send count, current model route, the allowlist (add/remove), and every `SETTING_KEYS` entry rendered by type (checkbox, dropdown for `union`, number, text), each marked *live* or *needs reload*. Writes go through the same `applySetting` validation and the same `config.json` as `/config`.
+
+The page talks to four same-origin routes under `/dsh-wechat` (`status`, `pair`, `qr.png`, `config`); every request must carry an `x-dsh-wechat: 1` header, and cross-site callers get 403 because those routes answer no CORS preflight. No bot token is ever returned. In a profile without a web server (headless, tui) the tab simply stays hidden and the slash commands keep working — see [docs/15-设置页.md](docs/15-设置页.md).
+
 ## Configuration
 
-Settings live in `~/.dsh/dsh-wechat/config.json` (or the settings card, once it ships), never in the loader patch — a patch row that mounts the plugin a second time would run a second long-poll loop over the same account.
+Settings live in `~/.dsh/dsh-wechat/config.json` — editable from the settings tab, from `/config`, or by hand — never in the loader patch: a patch row that mounts the plugin a second time would run a second long-poll loop over the same account.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

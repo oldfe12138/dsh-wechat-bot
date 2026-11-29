@@ -169,10 +169,14 @@ export const LIVE_SETTING_KEYS = new Set([
 export function describeSetting(key) {
   const schema = Config.dict[key]
   if (schema === undefined) return undefined
+  // A union of consts is a dropdown, not a free-text field: hand the allowed values to any
+  // client that renders this setting (the settings tab does exactly that).
+  const options = schema.type === 'union' && Array.isArray(schema.list) ? schema.list.map((entry) => entry?.value).filter((value) => value !== undefined) : undefined
   return {
     type: schema.type,
     default: schema.meta?.default,
     description: schema.meta?.description ?? '',
+    ...(options === undefined ? {} : { options }),
   }
 }
 

@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import test from 'node:test'
+import vm from 'node:vm'
+
+const BUNDLE = path.join(import.meta.dirname, '..', 'src', 'client', 'client.js')
+
+/**
+ * The client bundle is served to the browser exactly as it sits on disk: it is not built,
+ * bundled or transpiled. That makes "does it still parse and register the tab" a real test
+ * rather than a formality — a syntax error here would break the whole settings page.
+ */
+function loadBundle() {
+  const source = fs.readFileSync(BUNDLE, 'utf8')
+  /** @type {{id: string, factory: Function} | null} */
+  let captured = null
+  const window = {
+    __ModuleLoader__: {
+      load(entry) {
+        captured = entry
+      },
+    },
+  }
+  // A tiny React stand-in: the factory only stores it, so the components never run here.
+  const react = {
+    createElement() {
+      return null
+    },
+    useState(initial) {
+      return [initial, () => {}]
+    },
+    useEffect() {},
+    useCallback(fn) {
+      return fn
+    },
+  }
+  const require = (name) => {
+    if (name === 'react') return react
+    throw new Error(`the bundle must not require ${name}`)
+  }
+  const sandbox = {
+    window,
+    navigator: undefined,
+    fetch: () => Promise.reject(new Error('no network in this test')),
+    setInterval,
+    clearInterval,
+    Date,
+    JSON,
+    Array,
+    String,
+    Number,
+    Boolean,
+    Object,
+    Math,
+    Error,
+  }
+  vm.runInNewContext(source, sandbox)
+  assert.ok(captured !== null, 'the bundle must register itself with the module loader')
+  return { entry: captured, exports: captured.factory(require) }
+}
+
+test('the client bundle parses and registers itself under the package name', () => {
+  const { entry, exports: face } = loadBundle()
+  assert.equal(entry.id, 'dsh-wechat-remote')
+  // The array comes from the sandbox realm, so compare its contents rather than its
+  // prototype: `deepStrictEqual` would fail on the foreign Array constructor.
+  assert.deepEqual(Array.from(face.inject), ['slots'])
+  assert.equal(typeof face.apply, 'function')
+})
+
+test('applying the client bundle claims the settings tab', () => {
+  const { exports: face } = loadBundle()
+  const registered = []
+  const ctx = {
+    slots: {
+      inject(name, callback) {
+        assert.equal(name, 'settings.section')
+        return callback()
+      },
+      register(meta, component) {
+        registered.push({ meta, component })
+        return () => {}
+      },
+    },
+  }
+  face.apply(ctx)
+  assert.equal(registered.length, 1)
+  const [{ meta, component }] = registered
+  assert.equal(meta.name, 'settings.section')
+  assert.equal(meta.id, 'dsh-wechat-remote-settings')
+  assert.equal(meta.order, 22)
+  assert.equal(typeof component, 'function')
+  // No `navigator` in this sandbox, so the page defaults to Chinese.
+  assert.equal(meta.label(), '微信')
+})
+
+test('the bundle talks to the routes the host actually serves', () => {
+  const source = fs.readFileSync(BUNDLE, 'utf8')
+  for (const route of ['/dsh-wechat/status', '/dsh-wechat/pair', '/dsh-wechat/config', '/dsh-wechat/qr.png']) {
+    assert.ok(source.includes(route), `the page should call ${route}`)
+  }
+  assert.ok(source.includes('x-dsh-wechat'), 'every request carries the header the routes require')
+})

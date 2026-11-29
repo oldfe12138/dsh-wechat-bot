@@ -28,6 +28,8 @@ export function createPairing({ startLogin = startWeixinLoginWithQr, waitLogin =
   /** @type {Promise<{accountId: string}> | null} */
   let running = null
   let startedAt = 0
+  /** @type {string | null} the PNG the settings page shows while a scan is pending. */
+  let latestPng = null
 
   /**
    * Ask WeChat for a QR, write it to a PNG and wait for the scan in the background.
@@ -48,6 +50,7 @@ export function createPairing({ startLogin = startWeixinLoginWithQr, waitLogin =
     logger.info?.(`pairing: wrote a QR to ${pngPath}; waiting ${Math.round(QR_TTL_MS / 1000)}s for a scan`)
 
     startedAt = Date.now()
+    latestPng = pngPath
     const accountIdPromise = (async () => {
       const result = await waitLogin({ sessionKey, timeoutMs: QR_TTL_MS })
       if (!result?.connected) {
@@ -80,6 +83,20 @@ export function createPairing({ startLogin = startWeixinLoginWithQr, waitLogin =
     /** True while a QR is on screen, so a second `/wechat-pair` can say so. */
     get inFlight() {
       return running !== null
+    },
+    /**
+     * The PNG of the QR that is waiting for a scan, or null once it is spent.
+     *
+     * The settings page asks for this on every poll, so a finished pairing stops showing an
+     * image nobody can use any more.
+     */
+    get qrPath() {
+      return running === null ? null : latestPng
+    },
+    /** Milliseconds left before WeChat refuses the current code. */
+    get expiresInMs() {
+      if (running === null) return 0
+      return Math.max(0, QR_TTL_MS - (Date.now() - startedAt))
     },
   }
 }

@@ -5,6 +5,28 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.4.0] — unreleased
+
+### Added
+
+- **A 微信 tab in DSH settings.** `设置 → 微信` now shows the connection state, the account,
+  today's send count and the current model route; pairing happens there too — press 生成二维码
+  and the page renders the QR itself (with the time left) instead of a file path. The allowlist
+  can be edited and every config key is rendered by type (checkbox, dropdown for `union`,
+  number, text), each marked *live* or *needs reload*. Same `applySetting` validation and the
+  same `config.json` as `/config`.
+- Four same-origin routes (`/dsh-wechat/status`, `pair`, `qr.png`, `config`) served from the
+  Host web server, guarded by an `x-dsh-wechat` header so no other page can drive them. The
+  routes are registered before the account check (a fresh install has nothing paired yet) and
+  retried for ~5s while the web composition boots. Profiles without a web server log one line
+  and keep the slash commands.
+
+### Changed
+
+- `describeSetting()` also returns `options` for `union` keys, which is what lets the tab
+  render a dropdown rather than a free-text field.
+- `webStatus()` deliberately omits the bot token and the poll cursor.
+
 ## [0.3.0] — unreleased
 
 ### Added
