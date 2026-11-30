@@ -5,6 +5,15 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.4.2] — unreleased
+
+### Fixed
+
+- **The QR code rendered as an empty box.** The route refuses requests without the
+  `x-dsh-wechat` header, and an `<img src>` cannot send one, so every load was a 403 that the
+  browser showed as a broken image. The page now fetches the PNG with the header and hands the
+  `<img>` a blob URL, which keeps the guard intact (and releases the URL when the code changes).
+
 ## [0.4.1] — unreleased
 
 ### Fixed

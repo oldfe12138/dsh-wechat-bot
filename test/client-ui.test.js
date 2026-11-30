@@ -103,6 +103,19 @@ test('the bundle talks to the routes the host actually serves', () => {
   assert.ok(source.includes('x-dsh-wechat'), 'every request carries the header the routes require')
 })
 
+test('the QR pixels come through fetch, because an <img src> cannot send the guard header', () => {
+  const source = fs.readFileSync(BUNDLE, 'utf8')
+  assert.ok(source.includes('function useQrImage('), 'the page needs a QR loader of its own')
+  const loader = source.slice(source.indexOf('function useQrImage('))
+  assert.ok(loader.includes('`/dsh-wechat/qr.png?ts=${encodeURIComponent(qrPath)}`'), 'the loader asks the route')
+  assert.ok(loader.includes('"x-dsh-wechat": "1"'), 'the loader sends the header the route requires')
+  assert.ok(loader.includes('URL.createObjectURL(blob)'), 'the response becomes a blob URL')
+  assert.ok(loader.includes('URL.revokeObjectURL(objectUrl)'), 'and the blob URL is released')
+  // The <img> must never point at the guarded route directly again: that is what rendered
+  // an empty box in 0.4.1 (the request arrived without the header and got a 403).
+  assert.equal(/h\("img",\s*\{\s*src:\s*`\/dsh-wechat\/qr\.png/.test(source), false)
+})
+
 test('opening the tab asks for a QR by itself, and renews an expired one', () => {
   const source = fs.readFileSync(BUNDLE, 'utf8')
   // The mount effect posts /pair without a click; the throttle keeps a failing host from
@@ -112,7 +125,7 @@ test('opening the tab asks for a QR by itself, and renews an expired one', () =>
   assert.ok(effect.includes('pairing.inFlight === true'), 'never start a second code over a waiting one')
   assert.ok(effect.includes('status.account !== null'), 'stop pairing once an account is bound')
   assert.ok(effect.includes('< 8000'), 'a failed attempt must not loop')
-  // The image URL is keyed by the served file, so a 2s poll does not reload (and flicker)
-  // the same PNG; a new code changes qrPath and the image refreshes with it.
-  assert.ok(source.includes('qr.png?ts=${encodeURIComponent(pairing.qrPath)}'))
+  // The image is keyed by the served file, so a 2s poll does not reload (and flicker) the
+  // same PNG; a new code changes qrPath and the image refreshes with it.
+  assert.ok(source.includes('useQrImage(pairing.inFlight ? pairing.qrPath : null)'))
 })

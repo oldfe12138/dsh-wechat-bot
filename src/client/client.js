@@ -87,10 +87,48 @@ window.__ModuleLoader__.load({
 			hint: { color: COLORS.sub, fontSize: 11, lineHeight: "16px", gridColumn: "1 / span 2" },
 		};
 
+		/**
+		 * The QR route refuses requests without the `x-dsh-wechat` header, and an `<img src>`
+		 * cannot send one — asking for the pixels through `fetch` and handing the <img> a blob
+		 * URL keeps the guard intact and still shows the code.
+		 */
+		function useQrImage(qrPath) {
+			const [url, setUrl] = React.useState(null);
+			React.useEffect(() => {
+				if (!qrPath) {
+					setUrl(null);
+					return undefined;
+				}
+				let cancelled = false;
+				let objectUrl = null;
+				(async () => {
+					try {
+						const response = await fetch(`/dsh-wechat/qr.png?ts=${encodeURIComponent(qrPath)}`, {
+							headers: { "x-dsh-wechat": "1" },
+							cache: "no-store",
+						});
+						if (!response.ok) throw new Error(`HTTP ${response.status}`);
+						const blob = await response.blob();
+						if (cancelled) return;
+						objectUrl = URL.createObjectURL(blob);
+						setUrl(objectUrl);
+					} catch {
+						if (!cancelled) setUrl(null);
+					}
+				})();
+				return () => {
+					cancelled = true;
+					if (objectUrl) URL.revokeObjectURL(objectUrl);
+				};
+			}, [qrPath]);
+			return url;
+		}
+
 		function StatusCard({ status, onPair, busy, error }) {
 			const account = status && status.account;
 			const paired = account !== null && account !== undefined && account.state !== undefined;
 			const pairing = (status && status.pairing) || {};
+			const qrUrl = useQrImage(pairing.inFlight ? pairing.qrPath : null);
 			const state = account ? account.state : "no account";
 			return h("div", { style: styles.card },
 				h("div", { style: styles.row },
@@ -106,7 +144,10 @@ window.__ModuleLoader__.load({
 					: h("div", { style: styles.sub }, t("还没有绑定微信。打开这一页就会自动生成二维码，用手机微信扫码即可；过期会自动换一张。", "No account yet. A QR is generated as soon as this page opens — scan it with WeChat, and an expired one is replaced automatically.")),
 				pairing.inFlight && pairing.qrPath !== null && pairing.qrPath !== undefined
 					? h("div", { style: { display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap" } },
-						h("img", { src: `/dsh-wechat/qr.png?ts=${encodeURIComponent(pairing.qrPath)}`, alt: "QR", style: styles.qr }),
+						qrUrl
+							? h("img", { src: qrUrl, alt: "QR", style: styles.qr })
+							: h("div", { style: { ...styles.qr, display: "flex", alignItems: "center", justifyContent: "center", color: COLORS.sub, fontSize: 12, textAlign: "center", padding: 12 } },
+								t("二维码正在生成…", "Rendering the code…")),
 						h("div", { style: { display: "flex", flexDirection: "column", gap: 8, maxWidth: 320 } },
 							h("div", { style: styles.label }, t("用手机微信「扫一扫」这张二维码。", "Scan this code with WeChat.")),
 							h("div", { style: styles.sub }, t("剩余有效期 ", "valid for "), formatMs(pairing.expiresInMs)),
