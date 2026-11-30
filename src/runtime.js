@@ -14,7 +14,15 @@
  * bridge (M3) replaces `handleMessage`'s reply; nothing else moves.
  * @module dsh-wechat-remote/runtime
  */
-import { applySetting, coerceSetting, describeSetting, LIVE_SETTING_KEYS, SETTING_KEYS } from './config.js'
+import {
+  applySetting,
+  coerceSetting,
+  describeSetting,
+  isSettingKey,
+  LIVE_SETTING_KEYS,
+  META_SETTING_KEYS,
+  SETTING_KEYS,
+} from './config.js'
 import fs from 'node:fs/promises'
 import { PLUGIN_VERSION } from './version.js'
 import { ILinkClient } from './transport/client.js'
@@ -420,7 +428,8 @@ export class Runtime {
    * whether it is paired, on which account, and what the settings currently are.
    */
   webStatus() {
-    const settings = SETTING_KEYS.map(({ key, label }) => {
+    const hidden = new Set(this.config.hiddenSettings ?? [])
+    const settings = SETTING_KEYS.filter(({ key }) => !hidden.has(key)).map(({ key, label }) => {
       const described = describeSetting(key)
       return {
         key,
@@ -443,6 +452,7 @@ export class Runtime {
       lastError: this.lastError,
       route: this.lastRoute ?? null,
       settings,
+      hiddenSettings: [...hidden],
       pairing: {
         inFlight: this.pairing?.inFlight === true,
         qrPath: this.webQrPath(),
@@ -476,7 +486,7 @@ export class Runtime {
    * @returns {Promise<{ key: string, value: unknown, live: boolean }>}
    */
   async webConfigure(key, value) {
-    const known = SETTING_KEYS.some((entry) => entry.key === key)
+    const known = isSettingKey(key)
     if (!known) throw new Error(`没有「${String(key)}」这个配置项`)
     const next = applySetting(this.config, key, value)
     const applied = next[key]
@@ -812,17 +822,19 @@ export class Runtime {
 
   /** @returns {string} */
   #configList() {
-    const lines = SETTING_KEYS.map(({ key, label }) => {
+    const hidden = new Set(this.config.hiddenSettings ?? [])
+    const lines = [...SETTING_KEYS, ...META_SETTING_KEYS].map(({ key, label }) => {
       const described = describeSetting(key)
       const value = formatSettingValue(key, this.config[key])
       const changed = JSON.stringify(this.config[key]) === JSON.stringify(described?.default) ? '' : ' *'
-      return `${key} = ${value}${changed} · ${label}`
+      return `${key} = ${value}${changed}${hidden.has(key) ? '（设置页已隐藏）' : ''} · ${label}`
     })
     return [
       '配置（* = 和默认值不同；/config <键> 看说明，/config <键> <值> 修改）：',
       ...lines,
       '',
       '改完立即生效的项会直接应用到当前实例；其余需要重启 App。',
+      '设置页显示哪些项由 /config hiddenSettings 控制，例如：/config hiddenSettings enabled,pairingCode',
     ].join('\n')
   }
 

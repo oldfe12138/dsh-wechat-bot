@@ -102,3 +102,17 @@ test('the bundle talks to the routes the host actually serves', () => {
   }
   assert.ok(source.includes('x-dsh-wechat'), 'every request carries the header the routes require')
 })
+
+test('opening the tab asks for a QR by itself, and renews an expired one', () => {
+  const source = fs.readFileSync(BUNDLE, 'utf8')
+  // The mount effect posts /pair without a click; the throttle keeps a failing host from
+  // being hammered while a code is still pending.
+  const effect = source.slice(source.indexOf('const autoAt = React.useRef(0)'))
+  assert.ok(effect.includes('api("/dsh-wechat/pair", {})'), 'the page must pair on open')
+  assert.ok(effect.includes('pairing.inFlight === true'), 'never start a second code over a waiting one')
+  assert.ok(effect.includes('status.account !== null'), 'stop pairing once an account is bound')
+  assert.ok(effect.includes('< 8000'), 'a failed attempt must not loop')
+  // The image URL is keyed by the served file, so a 2s poll does not reload (and flicker)
+  // the same PNG; a new code changes qrPath and the image refreshes with it.
+  assert.ok(source.includes('qr.png?ts=${encodeURIComponent(pairing.qrPath)}'))
+})

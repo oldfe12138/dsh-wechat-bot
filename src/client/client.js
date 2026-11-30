@@ -103,10 +103,10 @@ window.__ModuleLoader__.load({
 						t("账号：", "account: "), h("span", { style: styles.mono }, account.accountId),
 						account.sentToday !== undefined ? ` · ${t("今日已发", "sent today")} ${account.sentToday}` : "",
 						status.route ? ` · ${status.route.provider}/${status.route.model}` : "")
-					: h("div", { style: styles.sub }, t("还没有绑定微信。点下面的按钮生成二维码，用手机微信扫码即可。", "No account yet. Generate a QR below and scan it with WeChat.")),
+					: h("div", { style: styles.sub }, t("还没有绑定微信。打开这一页就会自动生成二维码，用手机微信扫码即可；过期会自动换一张。", "No account yet. A QR is generated as soon as this page opens — scan it with WeChat, and an expired one is replaced automatically.")),
 				pairing.inFlight && pairing.qrPath !== null && pairing.qrPath !== undefined
 					? h("div", { style: { display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap" } },
-						h("img", { src: `/dsh-wechat/qr.png?ts=${Date.now()}`, alt: "QR", style: styles.qr }),
+						h("img", { src: `/dsh-wechat/qr.png?ts=${encodeURIComponent(pairing.qrPath)}`, alt: "QR", style: styles.qr }),
 						h("div", { style: { display: "flex", flexDirection: "column", gap: 8, maxWidth: 320 } },
 							h("div", { style: styles.label }, t("用手机微信「扫一扫」这张二维码。", "Scan this code with WeChat.")),
 							h("div", { style: styles.sub }, t("剩余有效期 ", "valid for "), formatMs(pairing.expiresInMs)),
@@ -220,6 +220,28 @@ window.__ModuleLoader__.load({
 					setBusy(false);
 				}
 			};
+
+			// Opening the tab should be enough: generate a code on mount and renew it
+			// when it expires, so nobody has to press a button or race an 8 minute TTL.
+			// Throttled, and never while a code is already waiting for a scan.
+			const autoAt = React.useRef(0);
+			React.useEffect(() => {
+				if (status === null) return;
+				if (status.account !== null && status.account !== undefined) return;
+				const pairing = status.pairing || {};
+				if (pairing.inFlight === true) return;
+				const now = Date.now();
+				if (now - autoAt.current < 8000) return;
+				autoAt.current = now;
+				api("/dsh-wechat/pair", {})
+					.then(() => {
+						setNotice(t("二维码已自动生成。", "A fresh QR is ready."));
+						return refresh();
+					})
+					.catch((failure) => {
+						setError(String(failure && failure.message ? failure.message : failure));
+					});
+			}, [status, refresh]);
 
 			const save = async (key, value) => {
 				setBusy(true);

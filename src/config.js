@@ -113,6 +113,12 @@ export const Config = z.object({
     .default(900)
     .description('A code block at least this many characters long becomes a file; shorter ones stay inline.'),
   toolNotices: z.boolean().default(true).description('Announce destructive tools after they ran.'),
+  hiddenSettings: z
+    .array(z.string())
+    .default([])
+    .description(
+      'Setting keys the settings tab should not render (they stay editable through /config). Example: ["enabled", "pairingCode"].',
+    ),
 })
 
 /**
@@ -139,6 +145,24 @@ export const SETTING_KEYS = [
 ]
 
 /**
+ * Keys that change how the settings tab itself behaves. They are editable from the chat
+ * (`/config hiddenSettings enabled,pairingCode`) but never rendered as a field, because a
+ * "hide this key" field could only hide itself.
+ * @type {{ key: string, label: string }[]}
+ */
+export const META_SETTING_KEYS = [{ key: 'hiddenSettings', label: '设置页隐藏项' }]
+
+/**
+ * Whether `/config` and the settings route may write this key. Presentation keys are
+ * included on purpose: hiding happens through the chat, not through the page.
+ * @param {string} key
+ * @returns {boolean}
+ */
+export function isSettingKey(key) {
+  return SETTING_KEYS.some((entry) => entry.key === key) || META_SETTING_KEYS.some((entry) => entry.key === key)
+}
+
+/**
  * Keys that take effect on the running instance the moment `/config` writes them.
  *
  * Everything else is still written to `config.json`, but the value was read when a
@@ -150,6 +174,7 @@ export const LIVE_SETTING_KEYS = new Set([
   'approvalMode',
   'approvalSurface',
   'approvalTimeoutMs',
+  'hiddenSettings',
   'queueAsk',
   'queueAskTimeoutMs',
   'maxMessageLength',

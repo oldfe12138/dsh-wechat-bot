@@ -5,6 +5,26 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.4.1] — unreleased
+
+### Fixed
+
+- **`Cannot find package 'qrcode' imported from .../src/pairing.js`.** The deployed copy only
+  carried `qrcode-terminal`, so generating a QR died at import time and every code looked
+  "expired". `bin/install.mjs` now copies `qrcode` **and its dependency closure** into the
+  package's own `node_modules`, so resolution never depends on what the profile happens to
+  have installed (nested deps included, no clobbering of profile packages).
+
+### Added
+
+- **Opening the settings tab generates a QR by itself**, and an expired one is replaced
+  automatically while the account is still unbound — no button racing an eight minute TTL.
+  A failing host is not hammered: attempts are throttled and never start over a code that is
+  already waiting for a scan. The image is keyed by the served file, so the two-second status
+  poll no longer reloads (and flickers) the same PNG.
+- `hiddenSettings`: a list of keys the tab should not render. They stay editable from the chat
+  (`/config hiddenSettings enabled,pairingCode`) and `/config` marks them「设置页已隐藏」.
+
 ## [0.4.0] — unreleased
 
 ### Added

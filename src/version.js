@@ -7,4 +7,4 @@
  * `test/version.test.js` fails the suite when this drifts from package.json.
  * @module dsh-wechat-remote/version
  */
-export const PLUGIN_VERSION = '0.4.0'
+export const PLUGIN_VERSION = '0.4.1'

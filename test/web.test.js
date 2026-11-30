@@ -228,3 +228,30 @@ test('a running plugin serves the tab and reflects config writes', async () => {
   await runtime.stop()
   assert.equal(routes.size, 0, 'stopping removes the routes')
 })
+
+test('hiddenSettings keeps a key off the page without disabling it', async () => {
+  const { ctx } = fakeContext()
+  const runtime = apply(ctx, Config({}))
+  await new Promise((resolve) => setTimeout(resolve, 120))
+
+  const result = await runtime.webConfigure('hiddenSettings', ['enabled', 'pairingCode'])
+  assert.deepEqual(result.value, ['enabled', 'pairingCode'], 'an array is accepted from the page or /config')
+
+  const status = runtime.webStatus()
+  const keys = status.settings.map((setting) => setting.key)
+  assert.ok(!keys.includes('enabled'), 'a hidden key must not be rendered')
+  assert.ok(!keys.includes('pairingCode'))
+  assert.ok(keys.includes('approvalMode'), 'everything else stays')
+  assert.deepEqual(status.hiddenSettings, ['enabled', 'pairingCode'])
+
+  // Hiding is presentation only: the value is still in the config and still writable.
+  assert.equal(runtime.config.enabled, true)
+  await runtime.webConfigure('enabled', false)
+  assert.equal(runtime.config.enabled, false)
+
+  const text = await runtime.configCommand('wx-hidden', '')
+  assert.match(text, /enabled = .*设置页已隐藏/)
+  assert.ok(!/approvalMode = .*设置页已隐藏/.test(text), 'only the hidden ones are marked')
+
+  await runtime.stop()
+})

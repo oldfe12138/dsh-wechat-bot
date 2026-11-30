@@ -61,8 +61,9 @@ Uninstall with `node bin/install.mjs --uninstall`; credentials and settings stay
 
 With the Web GUI there is a **微信** tab in DSH settings (`settings.section`, after Plugins). It covers the two things that otherwise need a terminal or a slash command:
 
-- **Pairing** — press 生成二维码 and the page shows the QR itself, with the time left; the scan is picked up in the background and the transport restarts on the new account. Same flow as `/wechat-pair`.
+- **Pairing** — opening the tab generates a QR by itself and renders it with the time left; an expired one is replaced automatically while nothing is bound, so there is no button to race. The scan is picked up in the background and the transport restarts on the new account. Same flow as `/wechat-pair`.
 - **State and settings** — connection state, account, today's send count, current model route, the allowlist (add/remove), and every `SETTING_KEYS` entry rendered by type (checkbox, dropdown for `union`, number, text), each marked *live* or *needs reload*. Writes go through the same `applySetting` validation and the same `config.json` as `/config`.
+- **A shorter page** — `hiddenSettings` lists keys the tab should not render; they stay editable from the chat (`/config hiddenSettings enabled,pairingCode`). `/config` marks them「设置页已隐藏」.
 
 The page talks to four same-origin routes under `/dsh-wechat` (`status`, `pair`, `qr.png`, `config`); every request must carry an `x-dsh-wechat: 1` header, and cross-site callers get 403 because those routes answer no CORS preflight. No bot token is ever returned. In a profile without a web server (headless, tui) the tab simply stays hidden and the slash commands keep working — see [docs/15-设置页.md](docs/15-设置页.md).
 
@@ -87,6 +88,7 @@ Settings live in `~/.dsh/dsh-wechat/config.json` — editable from the settings 
 | `sendIntervalMs` | `1200` | Floor between two sends |
 | `sendJitter` | `0.25` | Each gap is stretched by up to 25%, so replies do not arrive on a metronome |
 | `dailyMessageLimit` | `400` | Hard ceiling per local day; a reply loop stops instead of flooding. `0` disables |
+| `hiddenSettings` | `[]` | Keys the settings tab should not render (they stay editable via `/config`), e.g. `["enabled", "pairingCode"]` |
 | `proactiveWindowMs` | `86400000` | A non-reply push (completion notice) is only sent if the user wrote within this window. `0` disables proactive pushes |
 | `quietHours` | `""` | e.g. `23:00-08:00`; approvals still break through |
 

@@ -125,20 +125,42 @@ for (const entry of COPY_ENTRIES) {
 }
 log(`installed package → ${targetDir}`)
 
-// Runtime dependencies the profile's own graph does not contain. They are
-// resolved from the deployed copy, whose own node_modules is never carried, so
-// they have to sit in the profile's node_modules instead.
-for (const dep of ['qrcode-terminal']) {
-  const src = path.join(sourceRoot, 'node_modules', dep)
-  const dst = path.join(profileDir, 'node_modules', dep)
-  if (fs.existsSync(dst)) continue
-  if (!fs.existsSync(src)) {
-    log(`note: ${dep} is not installed here; \`npm install\` in the source tree fixes that.\n      To install it directly: (cd ${profileDir} && pnpm add ${dep})`)
-    continue
+// Runtime dependencies the profile's own graph does not contain. They live in
+// the package's *own* node_modules so that Node's resolution finds them from
+// src/*.js and a different copy of the same package in the profile cannot be
+// shadowed or clobbered. Nested dependencies are followed so a deploy never
+// depends on what the profile happens to have installed (`qrcode` needs pngjs
+// and friends at runtime; missing them surfaced as
+// "Cannot find package 'qrcode' imported from .../src/pairing.js").
+const RUNTIME_DEPS = ['qrcode', 'qrcode-terminal']
+
+/** @param {string[]} names */
+function installRuntimeDeps(names) {
+  const destRoot = path.join(targetDir, 'node_modules')
+  const seen = new Set()
+  const queue = [...names]
+  while (queue.length > 0) {
+    const name = queue.shift()
+    if (seen.has(name)) continue
+    seen.add(name)
+    const src = path.join(sourceRoot, 'node_modules', name)
+    if (!fs.existsSync(src)) {
+      log(`note: ${name} is not installed here; \`npm install\` in the source tree fixes that.`)
+      continue
+    }
+    const dst = path.join(destRoot, name)
+    if (!fs.existsSync(dst)) {
+      copyTree(src, dst)
+      log(`installed ${name} → ${dst}`)
+    }
+    const manifest = JSON.parse(fs.readFileSync(path.join(src, 'package.json'), 'utf8'))
+    for (const dep of Object.keys(manifest.dependencies ?? {})) {
+      if (!seen.has(dep)) queue.push(dep)
+    }
   }
-  copyTree(src, dst)
-  log(`installed ${dep} → ${dst}`)
 }
+
+installRuntimeDeps(RUNTIME_DEPS)
 
 // 2. Register the bundle so its patch layer is applied.
 const pkg = JSON.parse(fs.readFileSync(profilePkgPath, 'utf8'))

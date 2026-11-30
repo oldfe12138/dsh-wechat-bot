@@ -25,6 +25,26 @@ test('every file the installer copies exists in the package', async () => {
   }
 })
 
+test('the installer carries the runtime dependencies the profile does not have', async () => {
+  const source = await fs.readFile(path.join(root, 'bin', 'install.mjs'), 'utf8')
+  const match = /const RUNTIME_DEPS = \[([\s\S]*?)\]/.exec(source)
+  assert.ok(match !== null, 'RUNTIME_DEPS must stay a literal array so this test can read it')
+  const deps = [...match[1].matchAll(/'([^']+)'/g)].map((hit) => hit[1])
+  // `qrcode` is imported by src/pairing.js; missing it in the deployed copy surfaced as
+  // "Cannot find package 'qrcode' imported from .../src/pairing.js" at runtime.
+  for (const dep of ['qrcode', 'qrcode-terminal']) {
+    assert.ok(deps.includes(dep), `${dep} is a runtime dependency of the deployed copy`)
+    const stats = await fs.stat(path.join(root, 'node_modules', dep, 'package.json')).catch(() => null)
+    assert.ok(stats !== null, `${dep} must be installed here so the installer can copy it`)
+  }
+  const manifest = JSON.parse(await fs.readFile(path.join(root, 'node_modules', 'qrcode', 'package.json'), 'utf8'))
+  for (const nested of Object.keys(manifest.dependencies ?? {})) {
+    const stats = await fs.stat(path.join(root, 'node_modules', nested, 'package.json')).catch(() => null)
+    assert.ok(stats !== null, `${nested} is a qrcode dependency; the installer follows it and must find it here`)
+  }
+  assert.match(source, /installRuntimeDeps\(RUNTIME_DEPS\)/, 'the copy step must actually run')
+})
+
 test('every published path in files[] exists, and nothing there is a placeholder', async () => {
   const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'))
   for (const entry of pkg.files) {
