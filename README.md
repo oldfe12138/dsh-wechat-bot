@@ -32,30 +32,46 @@ Out (with interfaces reserved): task orchestration and multi-agent fan-out, grou
 
 ## Install
 
-From the plugin market (once listed), or from npm:
+Two install modes, because a DSH profile is two things at once — a package that
+resolves, and a row in `dsh.profile.bundles` that makes the loader apply its
+`cordis.patch.yml`.
+
+**Real install (the plugin inventory lists it).** Point the profile at a tarball
+and let the pnpm that ships inside DSH do the work:
 
 ```bash
-dsh plugin --profile <profile> add dsh-wechat-remote
-# restart DSH, then either open Settings → 微信 and press "生成二维码",
-# or run /wechat-pair in any Harness chat
+npm install                       # only needed to build the tarball from a checkout
+npm pack                          # → dsh-wechat-remote-<version>.tgz
+node bin/install.mjs --profile desktop --tarball dsh-wechat-remote-0.6.1.tgz
+# restart DSH completely (tray included) → Settings → 微信
 ```
 
-From a checkout:
+That writes `dependencies["dsh-wechat-remote"] = "file:<abs path>"`, runs
+`pnpm install` inside the profile, and appends the bundle row. It is the same two
+steps `dsh plugin add` performs, except that command refuses to touch the
+`desktop` profile (`profile "desktop" is managed exclusively by the Electron
+application`).
 
-```bash
-npm install
-node bin/install.mjs --profile desktop
-node bin/login.mjs          # 扫码（终端用户可用这条代替 /wechat-pair）
-# restart DSH
-```
+**Copy mode (no pnpm, no network).** `node bin/install.mjs --profile desktop`
+copies the files into `<profile>/node_modules/dsh-wechat-remote` (plus the
+runtime dependencies that profile does not have) and appends the bundle row. It
+mounts and runs exactly the same, but it is *not* a dependency, so DSH's plugin
+inventory shows it as not installed and a later `pnpm install` in that profile
+will not preserve it. Use `--tarball` when you want it to look installed.
 
-`install.mjs` copies the package into `<DSH_HOME>/profiles/<profile>/node_modules/` and appends it to `dsh.profile.bundles`, which is what makes the loader apply `cordis.patch.yml`. Adding the dependency alone mounts nothing.
+Either way the loader only applies the patch because of the bundle row:
+`dependencies` alone mounts nothing.
 
-`/wechat-pair` exists because a plugin installed from the market may never see a terminal: it writes the QR to a PNG (8 minutes of validity), and when the scan lands the transport restarts on the new account by itself.
+`/wechat-pair` and the settings tab exist because a plugin installed from the
+market may never see a terminal: the QR is written to a PNG (8 minutes of
+validity), and when the scan lands the transport restarts on the new account by
+itself.
 
 After pairing, message the bot from WeChat once. The account that scanned the QR is written into `allowedSenders` as the only owner, so the first message already works; `/config allowedSenders <id>` replaces that owner, and an empty list denies everyone.
 
-Uninstall with `node bin/install.mjs --uninstall`; credentials and settings stay in `~/.dsh/dsh-wechat/` until you delete that directory.
+Uninstall with `node bin/install.mjs --uninstall` (add `--purge` to move the
+state directory aside, which is what you want before testing pairing from
+scratch). Credentials and settings live in `~/.dsh/dsh-wechat/`.
 
 ## Settings tab
 
@@ -135,7 +151,7 @@ npm test          # node:test, no bundler
 
 Layout: `src/transport/` (iLink client, pacing, inbound scheduling), `src/bridge/` (chat ↔ session, commands, approvals, queue, outbox), `src/media/` (inbound attachments), `src/state/` (paths, atomic JSON, logger, conversations), `src/security/` (allowlist), `vendor/openclaw-weixin/` (Tencent's iLink protocol layer), `test/`.
 
-Design notes live in `docs/`: `01` the plan, `02` the technology choices, `03` the on-device acceptance sheet, `04` the session bridge, `05` approvals and questions, `06` security and account risk, `07` model routing and transport failures, `08` messages that arrive mid-turn, `09` deliverables and file sending, `10` inbound media, `11` why `/config` instead of a settings card, `12` the release checklist, `13` the automated probe that runs the real runtime inside a real host with only the WeChat transport stubbed, `14` the plugin-market submission kit (catalog YAML, release commands, PR body).
+Design notes live in `docs/`: `01` the plan, `02` the technology choices, `03` the on-device acceptance sheet, `04` the session bridge, `05` approvals and questions, `06` security and account risk, `07` model routing and transport failures, `08` messages that arrive mid-turn, `09` deliverables and file sending, `10` inbound media, `11` why `/config` instead of a settings card, `12` the release checklist, `13` the automated probe that runs the real runtime inside a real host with only the WeChat transport stubbed, `14` the plugin-market submission kit (catalog YAML, release commands, PR body), `15` the settings tab, `16` install and uninstall (and how to verify a profile really has it).
 
 ## License
 

@@ -5,6 +5,22 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.6.1] — unreleased
+
+### Added
+
+- **`--tarball` in the installer: a real install.** It pins
+  `dependencies["dsh-wechat-remote"] = "file:<tgz>"`, runs the pnpm that ships inside DSH
+  (`<App>/resources/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs`, executed by the
+  app binary) and appends the bundle row, so DSH's plugin inventory lists the plugin instead of
+  calling it not installed. Plain `node bin/install.mjs` still copies files for offline machines,
+  and now says which of the two it did.
+- **`--purge`** moves `~/.dsh/dsh-wechat` aside (renamed, not deleted) so pairing can be tested
+  from zero; `--uninstall` now also drops the dependency entry and prunes the pnpm store, which
+  otherwise re-installed the plugin on the next DSH start.
+- `--help`, and [docs/16-安装与卸载.md](docs/16-安装与卸载.md): what DSH needs to consider a package
+  installed, how to check each half, and the from-zero sequence.
+
 ## [0.6.0] — unreleased
 
 ### Changed
