@@ -62,10 +62,11 @@ Uninstall with `node bin/install.mjs --uninstall`; credentials and settings stay
 With the Web GUI there is a **微信** tab in DSH settings (`settings.section`, after Plugins). It covers the two things that otherwise need a terminal or a slash command:
 
 - **Pairing** — opening the tab generates a QR by itself and renders it with the time left; an expired one is replaced automatically while nothing is bound, so there is no button to race. The scan is picked up in the background and the transport restarts on the new account. Same flow as `/wechat-pair`.
-- **State and settings** — connection state, account, today's send count, current model route, the allowlist (add/remove), and every `SETTING_KEYS` entry rendered by type (checkbox, dropdown for `union`, number, text), each marked *live* or *needs reload*. Writes go through the same `applySetting` validation and the same `config.json` as `/config`.
+- **State and settings** — connection state, account, today's send count, current model route, the one owner who may use it, and every `SETTING_KEYS` entry rendered by type (checkbox, dropdown for `union`, number, text), each marked *live* or *needs reload*. Writes go through the same `applySetting` validation and the same `config.json` as `/config`.
+- **One person, one slot** — the plugin drives a machine, so the allowlist holds a single id and typing a new one replaces it; `Sign out` deletes the stored bot credential, clears the owner and shows a fresh QR right away.
 - **A shorter page** — `hiddenSettings` lists keys the tab should not render; they stay editable from the chat (`/config hiddenSettings enabled,pairingCode`). `/config` marks them「设置页已隐藏」.
 
-The page talks to four same-origin routes under `/dsh-wechat` (`status`, `pair`, `qr.png`, `config`); every request must carry an `x-dsh-wechat: 1` header, and cross-site callers get 403 because those routes answer no CORS preflight. No bot token is ever returned. In a profile without a web server (headless, tui) the tab simply stays hidden and the slash commands keep working — see [docs/15-设置页.md](docs/15-设置页.md).
+The page talks to five same-origin routes under `/dsh-wechat` (`status`, `pair`, `qr.png`, `config`, `logout`); every request must carry an `x-dsh-wechat: 1` header, and cross-site callers get 403 because those routes answer no CORS preflight. No bot token is ever returned. In a profile without a web server (headless, tui) the tab simply stays hidden and the slash commands keep working — see [docs/15-设置页.md](docs/15-设置页.md).
 
 ## Configuration
 
@@ -74,7 +75,7 @@ Settings live in `~/.dsh/dsh-wechat/config.json` — editable from the settings 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `true` | Start the long-poll loop on load |
-| `allowedSenders` | `[]` | WeChat ids allowed to drive the agent. **Empty denies everyone**, including the account that scanned the QR, until you add your own id |
+| `allowedSenders` | `[]` | The one WeChat id allowed to drive the agent (`singleOwner`: a second id replaces the first — this plugin drives a machine, so two people is two owners too many). **Empty denies everyone**, including the account that scanned the QR, until you add your own id |
 | `pairingCode` | `""` | When set, an unknown sender must include this code in their first message |
 | `approvalMode` | `ask` | `ask` · `allow-readonly` (read tools pass) · `all` (never ask; dangerous) |
 | `approvalSurface` | `both` | `both` shows the prompt in the desktop window **and** in WeChat, first answer wins — answering on the phone also dismisses the window's card · `wechat` phone only · `desktop` the window keeps every prompt |

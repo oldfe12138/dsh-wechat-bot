@@ -124,7 +124,7 @@ window.__ModuleLoader__.load({
 			return url;
 		}
 
-		function StatusCard({ status, onPair, busy, error }) {
+		function StatusCard({ status, onPair, onLogout, busy, error }) {
 			const account = status && status.account;
 			const paired = account !== null && account !== undefined && account.state !== undefined;
 			const pairing = (status && status.pairing) || {};
@@ -161,39 +161,48 @@ window.__ModuleLoader__.load({
 					: null,
 				error ? h("div", { style: styles.error }, error) : null,
 				h("div", { style: { display: "flex", gap: 8 } },
-					h("button", { type: "button", style: styles.primary, disabled: busy, onClick: onPair }, busy ? t("正在生成…", "Generating…") : t("生成二维码", "Generate QR"))));
+					h("button", { type: "button", style: styles.primary, disabled: busy, onClick: onPair }, busy ? t("正在生成…", "Generating…") : t("生成二维码", "Generate QR")),
+					paired
+						? h("button", { type: "button", style: styles.danger, disabled: busy, onClick: onLogout }, t("退出登录", "sign out"))
+						: null));
 		}
 
-		function AllowlistCard({ status, onSave, busy }) {
+		/**
+		 * One person, not a list.
+		 *
+		 * The plugin drives a machine, so a second id in the allowlist means a second person
+		 * can run commands on it. The page therefore exposes a single slot: typing an id
+		 * replaces the current one, and the server clamps the array to one entry anyway.
+		 */
+		function OwnerCard({ status, onSave, busy }) {
 			const [draft, setDraft] = React.useState("");
-			const list = (status && status.allowedSenders) || [];
-			const add = () => {
+			const list = ((status && status.allowedSenders) || []).slice(0, 1);
+			const owner = list.length > 0 ? list[0] : null;
+			const set = () => {
 				const value = draft.trim();
 				if (value === "") return;
-				const next = list.includes(value) ? list : [...list, value];
 				setDraft("");
-				onSave("allowedSenders", next);
+				onSave("allowedSenders", [value]);
 			};
 			return h("div", { style: styles.card },
-				h("div", { style: styles.title }, t("谁能跟它说话", "Who may talk to it")),
-				h("div", { style: styles.sub }, t("只有这里的微信 ID 会被处理。空列表等于谁都不理（第一次扫码的人会被自动加进来）。", "Only these WeChat ids are served. An empty list serves nobody (the first scan is added automatically).")),
-				list.length === 0
-					? h("div", { style: styles.notice }, t("列表是空的。", "The list is empty."))
-					: h("div", { style: { display: "flex", flexDirection: "column", gap: 6 } },
-						list.map((id) => h("div", { key: id, style: styles.row },
-							h("span", { style: styles.mono }, id),
-							h("button", { type: "button", style: styles.danger, disabled: busy, onClick: () => onSave("allowedSenders", list.filter((item) => item !== id)) }, t("移除", "remove"))))),
+				h("div", { style: styles.title }, t("使用者（一次只有一个人）", "The one person who may use it")),
+				h("div", { style: styles.sub }, t("只有这个微信 ID 会被处理。换人时填新的 ID，旧的会被替换；留空等于谁都不理（扫码登录的那个人会被自动设成使用者）。", "Only this WeChat id is served. Pasting a new id replaces the old one; an empty slot serves nobody (whoever scans the QR becomes the owner).")),
+				owner === null
+					? h("div", { style: styles.notice }, t("还没有使用者。", "No owner yet."))
+					: h("div", { style: styles.row },
+						h("span", { style: styles.mono }, owner),
+						h("button", { type: "button", style: styles.danger, disabled: busy, onClick: () => onSave("allowedSenders", []) }, t("移除", "remove"))),
 				h("div", { style: { display: "flex", gap: 8 } },
 					h("input", {
 						style: styles.input,
 						value: draft,
-						placeholder: t("粘贴一个 wxid，例如 o9cq80_…@im.wechat", "paste a wxid, e.g. o9cq80_…@im.wechat"),
+						placeholder: t("粘贴这个人的 wxid，例如 o9cq80_…@im.wechat", "paste that person's wxid, e.g. o9cq80_…@im.wechat"),
 						onChange: (event) => setDraft(event.target.value),
 						onKeyDown: (event) => {
-							if (event.key === "Enter") add();
+							if (event.key === "Enter") set();
 						},
 					}),
-					h("button", { type: "button", style: styles.button, disabled: busy || draft.trim() === "", onClick: add }, t("加入", "add"))));
+					h("button", { type: "button", style: styles.button, disabled: busy || draft.trim() === "", onClick: set }, owner === null ? t("设为他", "set") : t("换人", "replace"))));
 		}
 
 		function SettingField({ setting, onSave, busy }) {
@@ -284,6 +293,22 @@ window.__ModuleLoader__.load({
 					});
 			}, [status, refresh]);
 
+			const logout = async () => {
+				if (typeof window !== "undefined" && typeof window.confirm === "function"
+					&& !window.confirm(t("退出登录会删掉这台机器上保存的微信凭证，并清空使用者。之后要重新扫码才能再用。继续？", "Signing out deletes the stored WeChat credential on this machine and clears the owner. You will have to scan again. Continue?"))) return;
+				setBusy(true);
+				setError("");
+				try {
+					await api("/dsh-wechat/logout", {});
+					setNotice(t("已退出登录，页面会自动生成一张新的二维码。", "Signed out — a fresh QR is coming up."));
+					await refresh();
+				} catch (failure) {
+					setError(String(failure && failure.message ? failure.message : failure));
+				} finally {
+					setBusy(false);
+				}
+			};
+
 			const save = async (key, value) => {
 				setBusy(true);
 				setError("");
@@ -304,9 +329,9 @@ window.__ModuleLoader__.load({
 
 			const settings = (status.settings || []).filter((setting) => setting.key !== "allowedSenders");
 			return h("div", { style: styles.page },
-				h(StatusCard, { status, onPair: pair, busy, error }),
+				h(StatusCard, { status, onPair: pair, onLogout: logout, busy, error }),
 				notice === "" ? null : h("div", { style: styles.sub }, notice),
-				h(AllowlistCard, { status, onSave: save, busy }),
+				h(OwnerCard, { status, onSave: save, busy }),
 				h("div", { style: styles.card },
 					h("div", { style: styles.title }, t("收发与审批", "Delivery and approvals")),
 					h("div", { style: styles.sub }, t("和聊天里的 /config 读写同一份配置：", "The same file /config writes in the chat: "), h("span", { style: styles.mono }, status.stateRoot ? `${status.stateRoot}/config.json` : "config.json")),

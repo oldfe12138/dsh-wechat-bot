@@ -74,6 +74,19 @@ export function registerWebRoutes({ webServer, runtime, logger }) {
     }
   })
 
+  add('logout', async (req, res) => {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'POST only' })
+      return
+    }
+    try {
+      const result = await runtime.webLogout()
+      sendJson(res, 200, { ok: true, ...result })
+    } catch (error) {
+      sendJson(res, 500, { ok: false, error: messageOf(error) })
+    }
+  })
+
   add('config', async (req, res) => {
     if (req.method !== 'POST') {
       sendJson(res, 405, { error: 'POST only' })

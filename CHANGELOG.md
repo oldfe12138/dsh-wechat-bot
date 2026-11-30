@@ -5,6 +5,22 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.5.0] — unreleased
+
+### Added
+
+- **Sign out from the settings tab.** The 微信 page (and `POST /dsh-wechat/logout`) now deletes
+  the stored bot credential, stops the transport, clears the owner and starts a fresh pairing,
+  so handing the machine to someone else is one click instead of editing files under
+  `~/.dsh/dsh-wechat/`.
+
+### Changed
+
+- **The allowlist is one person, not a list.** `allowedSenders` keeps at most one id — the one
+  typed last. The page shows a single owner slot (`换人` replaces it), `/config allowedSenders a,b`
+  keeps `b`, and admitting someone by pairing code hands ownership over instead of appending.
+  A second id would mean a second person could drive this machine, which is not a feature.
+
 ## [0.4.2] — unreleased
 
 ### Fixed

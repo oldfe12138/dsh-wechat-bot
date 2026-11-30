@@ -116,6 +116,20 @@ test('the QR pixels come through fetch, because an <img src> cannot send the gua
   assert.equal(/h\("img",\s*\{\s*src:\s*`\/dsh-wechat\/qr\.png/.test(source), false)
 })
 
+test('the page offers one owner and a way to sign out', () => {
+  const source = fs.readFileSync(BUNDLE, 'utf8')
+  // One person, not a list: a second id would be a second person driving this machine.
+  assert.ok(source.includes('function OwnerCard('), 'the owner card replaces the allowlist editor')
+  assert.equal(source.includes('function AllowlistCard('), false, 'the list editor is gone')
+  assert.ok(source.includes('onSave("allowedSenders", [value])'), 'typing an id replaces the owner')
+  assert.ok(source.includes('t("退出登录", "sign out")'), 'the status card needs a sign-out button')
+  assert.ok(source.includes('api("/dsh-wechat/logout", {})'), 'signing out must reach the route that deletes the credential')
+  assert.ok(source.includes('window.confirm('), 'signing out asks first, because it deletes the credential')
+  assert.ok(source.includes('onLogout: logout'), 'the page wires the button to the handler')
+  const routes = source.slice(source.indexOf('function StatusCard('))
+  assert.ok(routes.includes('onLogout'), 'the status card receives the handler')
+})
+
 test('opening the tab asks for a QR by itself, and renews an expired one', () => {
   const source = fs.readFileSync(BUNDLE, 'utf8')
   // The mount effect posts /pair without a click; the throttle keeps a failing host from

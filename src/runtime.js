@@ -28,7 +28,7 @@ import { PLUGIN_VERSION } from './version.js'
 import { ILinkClient } from './transport/client.js'
 import { createInboundScheduler } from './transport/inbound.js'
 import { createAllowlist } from './security/allowlist.js'
-import { pickAccount } from './state/accounts.js'
+import { pickAccount, removeAccount } from './state/accounts.js'
 import { ACCOUNTS_DIR, INBOX_DIR, LOGS_DIR, STATE_ROOT, SYNC_DIR, inboxDir } from './state/paths.js'
 import { loadSettings, mergeSettings, writeSettings } from './state/settings.js'
 import { SessionBridge } from './bridge/session-bridge.js'
@@ -52,6 +52,23 @@ import path from 'node:path'
  * @type {Set<string>}
  */
 export const READ_ONLY_TOOLS = new Set(['read', 'glob', 'grep', 'list', 'ls', 'search', 'webfetch', 'web_fetch', 'websearch', 'web_search'])
+
+/**
+ * Keep the allowlist at exactly one person.
+ *
+ * The plugin is meant to be one person's remote control: a second id in the list means a
+ * second person can drive this machine, which is not a feature we want to offer by
+ * accident. Everything downstream therefore stores at most one id — the last one the user
+ * typed, because that is the one they just asked for.
+ *
+ * @param {unknown} value
+ * @returns {string[]} zero or one id
+ */
+export function singleOwner(value) {
+  const list = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]
+  const cleaned = list.map((entry) => String(entry ?? '').trim()).filter((entry) => entry !== '')
+  return cleaned.length === 0 ? [] : [cleaned[cleaned.length - 1]]
+}
 
 /**
  * @typedef {import('./state/logger.js').HostLogger} Logger
@@ -237,10 +254,11 @@ export class Runtime {
       allowed: this.config.allowedSenders,
       pairingCode: this.config.pairingCode,
       onAdmit: async (senderId) => {
-        const allowed = [...new Set([...(this.config.allowedSenders ?? []), senderId])]
+        // Who just proved they hold the code takes over: one owner, not a list.
+        const allowed = singleOwner([...(this.config.allowedSenders ?? []), senderId])
         this.config.allowedSenders = allowed
         await writeSettings({ allowedSenders: allowed })
-        this.logger.info(`admitted ${senderId} by pairing code and saved it to the allowlist`)
+        this.logger.info(`admitted ${senderId} by pairing code and made them the owner`)
       },
     })
     if (this.config.allowedSenders.length === 0 && this.config.pairingCode === '') {
@@ -488,7 +506,8 @@ export class Runtime {
   async webConfigure(key, value) {
     const known = isSettingKey(key)
     if (!known) throw new Error(`没有「${String(key)}」这个配置项`)
-    const next = applySetting(this.config, key, value)
+    const wanted = key === 'allowedSenders' ? singleOwner(value) : value
+    const next = applySetting(this.config, key, wanted)
     const applied = next[key]
     this.config[key] = applied
     await writeSettings({ [key]: applied }).catch((error) => {
@@ -497,6 +516,47 @@ export class Runtime {
     if (key === 'allowedSenders') this.allowlist?.setAll(applied)
     if (key === 'pairingCode') this.allowlist?.setPairingCode(applied)
     return { key, value: applied, live: LIVE_SETTING_KEYS.has(key) }
+  }
+
+  /**
+   * Forget the paired bot and the one person allowed to drive it.
+   *
+   * Signing out has to happen in this order: the client owns the account id, and `stop()`
+   * throws the client away. Deleting the credential file is what makes the sign-out
+   * durable — otherwise the next start would pair the same bot again from disk. The owner
+   * is cleared too, so the next person who scans the QR becomes the owner instead of
+   * inheriting the old one.
+   *
+   * @returns {Promise<{ paired: false, removed: string | null, clearedOwners: string[] }>}
+   */
+  async webLogout() {
+    const accountId = this.client?.account?.accountId ?? null
+    const clearedOwners = [...(this.config.allowedSenders ?? [])]
+    await this.stop()
+    if (accountId !== null) {
+      await removeAccount(accountId).catch((error) => {
+        this.logger.warn(`could not delete the stored account ${accountId}: ${String(error)}`)
+      })
+    }
+    if (this.config.accountId === accountId) {
+      this.config.accountId = ''
+      await writeSettings({ accountId: '' }).catch((error) => {
+        this.logger.error(`could not clear accountId: ${String(error)}`)
+      })
+    }
+    if (clearedOwners.length > 0) {
+      this.config.allowedSenders = []
+      await writeSettings({ allowedSenders: [] }).catch((error) => {
+        this.logger.error(`could not clear allowedSenders: ${String(error)}`)
+      })
+    }
+    this.logger.info(
+      accountId === null
+        ? 'signed out; nothing was paired'
+        : `signed out ${accountId}; scan the next QR to bind a bot again`,
+    )
+    await this.start()
+    return { paired: false, removed: accountId, clearedOwners }
   }
 
   /** Close the transport and let queued work finish. Safe to call twice. */
@@ -795,6 +855,8 @@ export class Runtime {
     let value
     try {
       value = coerceSetting(key, raw)
+      // Single-user by design: `/config allowedSenders a,b` keeps only the last id.
+      if (key === 'allowedSenders') value = singleOwner(value)
     } catch (error) {
       return `改不了：${error instanceof Error ? error.message : String(error)}`
     }

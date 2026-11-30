@@ -53,7 +53,7 @@ test('the status route answers the settings page and refuses strangers', async (
   const webServer = fakeWebServer()
   const runtime = { webStatus: () => ({ version: '0.0.0-test', settings: [] }) }
   const dispose = registerWebRoutes({ webServer, runtime, logger: {} })
-  assert.deepEqual([...webServer.routes.keys()], [`${WEB_PREFIX}/status`, `${WEB_PREFIX}/qr.png`, `${WEB_PREFIX}/pair`, `${WEB_PREFIX}/config`])
+  assert.deepEqual([...webServer.routes.keys()], [`${WEB_PREFIX}/status`, `${WEB_PREFIX}/qr.png`, `${WEB_PREFIX}/pair`, `${WEB_PREFIX}/logout`, `${WEB_PREFIX}/config`])
 
   const route = webServer.routes.get(`${WEB_PREFIX}/status`)
   const ok = fakeResponse()
@@ -252,6 +252,71 @@ test('hiddenSettings keeps a key off the page without disabling it', async () =>
   const text = await runtime.configCommand('wx-hidden', '')
   assert.match(text, /enabled = .*设置页已隐藏/)
   assert.ok(!/approvalMode = .*设置页已隐藏/.test(text), 'only the hidden ones are marked')
+
+  await runtime.stop()
+})
+
+test('logout is a POST that reports what it removed', async () => {
+  const webServer = fakeWebServer()
+  const runtime = {
+    async webLogout() {
+      return { paired: false, removed: 'acc-1', clearedOwners: ['a@im.wechat'] }
+    },
+  }
+  registerWebRoutes({ webServer, runtime, logger: {} })
+  const route = webServer.routes.get(`${WEB_PREFIX}/logout`)
+
+  const ok = fakeResponse()
+  route.handler(request('POST'), ok)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(ok.state.status, 200)
+  assert.equal(ok.json().removed, 'acc-1')
+  assert.deepEqual(ok.json().clearedOwners, ['a@im.wechat'])
+
+  const wrongMethod = fakeResponse()
+  route.handler(request('GET'), wrongMethod)
+  assert.equal(wrongMethod.state.status, 405)
+})
+
+test('the allowlist keeps exactly one owner, whichever door it comes through', async () => {
+  const { ctx } = fakeContext()
+  const runtime = apply(ctx, Config({}))
+  await new Promise((resolve) => setTimeout(resolve, 120))
+
+  const result = await runtime.webConfigure('allowedSenders', ['a@im.wechat', 'b@im.wechat'])
+  assert.deepEqual(result.value, ['b@im.wechat'], 'the id typed last wins')
+  assert.deepEqual(runtime.config.allowedSenders, ['b@im.wechat'])
+
+  await runtime.configCommand('wx-owner', 'allowedSenders c@im.wechat，d@im.wechat')
+  assert.deepEqual(runtime.config.allowedSenders, ['d@im.wechat'], '/config clamps too')
+
+  await runtime.stop()
+})
+
+test('signing out deletes the credential and hands the plugin to nobody', async () => {
+  const { ctx, lines } = fakeContext()
+  const runtime = apply(ctx, Config({}))
+  await new Promise((resolve) => setTimeout(resolve, 120))
+
+  const accounts = path.join(home, 'dsh-wechat', 'accounts')
+  await fs.mkdir(accounts, { recursive: true })
+  const credential = path.join(accounts, 'acc-1.json')
+  await fs.writeFile(credential, JSON.stringify({ token: 't', baseUrl: 'https://x', userId: 'u' }))
+
+  // A stand-in for the live client: `stop()` is what throws the real one away, which is
+  // exactly why the account id has to be read before it.
+  runtime.config.allowedSenders = ['old@im.wechat']
+  runtime.client = { account: { accountId: 'acc-1' }, async stop() {} }
+
+  const result = await runtime.webLogout()
+  assert.deepEqual(result, { paired: false, removed: 'acc-1', clearedOwners: ['old@im.wechat'] })
+  await assert.rejects(() => fs.stat(credential), 'the credential file is gone, so a restart cannot re-pair it')
+  assert.deepEqual(runtime.config.allowedSenders, [], 'the next person to scan becomes the owner')
+  assert.equal(runtime.client, null, 'signing out stops the transport')
+
+  const saved = JSON.parse(await fs.readFile(path.join(home, 'dsh-wechat', 'config.json'), 'utf8'))
+  assert.deepEqual(saved.allowedSenders, [], 'the file on disk agrees')
+  assert.ok(lines.some((line) => line.includes('signed out acc-1')), 'the journal records the sign-out')
 
   await runtime.stop()
 })

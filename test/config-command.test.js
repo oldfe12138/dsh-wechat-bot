@@ -80,10 +80,12 @@ test('booleans accept the words people actually type', async () => {
 test('the allowlist in force follows an edit instead of waiting for a reload', async () => {
   const runtime = makeRuntime()
   await runtime.configCommand('wx-1', 'allowedSenders a@im.wechat，b@im.wechat')
-  assert.deepEqual(runtime.config.allowedSenders, ['a@im.wechat', 'b@im.wechat'])
+  assert.deepEqual(runtime.config.allowedSenders, ['b@im.wechat'], 'a second id replaces the first')
+  assert.equal(runtime.allowlist.has('a@im.wechat'), false, 'the old owner loses access')
   assert.equal(runtime.allowlist.has('b@im.wechat'), true)
-  await runtime.configCommand('wx-1', 'allowedSenders a@im.wechat')
-  assert.equal(runtime.allowlist.has('b@im.wechat'), false, 'removing one takes effect too')
+  await runtime.configCommand('wx-1', 'allowedSenders c@im.wechat')
+  assert.equal(runtime.allowlist.has('b@im.wechat'), false, 'changing hands takes effect too')
+  assert.equal(runtime.allowlist.has('c@im.wechat'), true)
 })
 
 test('a pairing code with spaces survives, and an unknown key is refused', async () => {
