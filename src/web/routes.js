@@ -14,15 +14,13 @@ export const WEB_PREFIX = '/dsh-wechat'
  */
 export const WEB_HEADER = 'x-dsh-wechat'
 
-/** Body limit for the small JSON payloads we accept; anything larger is a bug. */
-const MAX_BODY_BYTES = 64 * 1024
-
 /**
  * Publish the plugin's state to the settings page in the web GUI.
  *
- * The page needs three things the slash commands already do — pairing, a status snapshot,
- * and config writes — so each route is a thin wrapper over the same runtime methods
- * `/wechat-pair`, `/diag` and `/config` call. Nothing here talks to WeChat itself.
+ * The page only shows the QR and the account, so the routes are: a status snapshot, the QR
+ * image, "start a pairing", and "sign out". Configuration is not here on purpose — it lives
+ * in a commented `config.jsonc`, and the page links to it instead of re-implementing a form.
+ * Nothing here talks to WeChat itself.
  *
  * @param {object} options
  * @param {{ register: (route: { kind: string, path: string, handler: (req: any, res: any) => void }) => (() => void) | undefined }} options.webServer
@@ -49,7 +47,7 @@ export function registerWebRoutes({ webServer, runtime, logger }) {
   add('qr.png', async (req, res) => {
     const file = runtime.webQrPath()
     if (file === null) {
-      sendJson(res, 404, { error: '没有等待扫码的二维码，先在页面上点「生成二维码」。' })
+      sendJson(res, 404, { error: '还没有二维码：页面会自动生成一张，稍等一下再刷新。' })
       return
     }
     const bytes = await fs.readFile(file)
@@ -84,26 +82,6 @@ export function registerWebRoutes({ webServer, runtime, logger }) {
       sendJson(res, 200, { ok: true, ...result })
     } catch (error) {
       sendJson(res, 500, { ok: false, error: messageOf(error) })
-    }
-  })
-
-  add('config', async (req, res) => {
-    if (req.method !== 'POST') {
-      sendJson(res, 405, { error: 'POST only' })
-      return
-    }
-    let body
-    try {
-      body = await readJson(req)
-    } catch (error) {
-      sendJson(res, 400, { ok: false, error: messageOf(error) })
-      return
-    }
-    try {
-      const result = await runtime.webConfigure(body?.key, body?.value)
-      sendJson(res, 200, { ok: true, ...result })
-    } catch (error) {
-      sendJson(res, 400, { ok: false, error: messageOf(error) })
     }
   })
 
@@ -153,46 +131,6 @@ function sendJson(res, status, payload) {
     'cache-control': 'no-store',
   })
   res.end(body)
-}
-
-/**
- * Read a small JSON body. Test doubles may hand the payload over directly, which keeps the
- * tests free of stream plumbing.
- *
- * @param {any} req
- * @returns {Promise<any>}
- */
-async function readJson(req) {
-  if (typeof req.body === 'string') return parseBody(req.body)
-  if (req.body !== undefined) return req.body
-  if (typeof req.on !== 'function') return {}
-  const chunks = []
-  let size = 0
-  await new Promise((resolve, reject) => {
-    req.on('data', (chunk) => {
-      size += chunk.length
-      if (size > MAX_BODY_BYTES) {
-        reject(new Error('请求体太大'))
-        req.destroy?.()
-        return
-      }
-      chunks.push(chunk)
-    })
-    req.on('end', resolve)
-    req.on('error', reject)
-  })
-  return parseBody(Buffer.concat(chunks).toString('utf8'))
-}
-
-/** @param {string} text */
-function parseBody(text) {
-  const trimmed = String(text ?? '').trim()
-  if (trimmed === '') return {}
-  try {
-    return JSON.parse(trimmed)
-  } catch {
-    throw new Error('请求体不是合法 JSON')
-  }
 }
 
 /** @param {unknown} error */

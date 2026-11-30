@@ -11,6 +11,7 @@ process.env.DSH_HOME = home
 const { registerWebRoutes, WEB_HEADER, WEB_PREFIX } = await import('../src/web/routes.js')
 const { apply } = await import('../src/index.js')
 const { Config } = await import('../src/config.js')
+const { loadSettings, SETTINGS_FILE } = await import('../src/state/settings.js')
 
 /** A response double that records what the route wrote. */
 function fakeResponse() {
@@ -49,16 +50,23 @@ function request(method, { body, headers } = {}) {
   return { method, headers: { [WEB_HEADER]: '1', ...(headers ?? {}) }, body }
 }
 
+/** Let a route's promise chain run. */
+const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms))
+
 test('the status route answers the settings page and refuses strangers', async () => {
   const webServer = fakeWebServer()
-  const runtime = { webStatus: () => ({ version: '0.0.0-test', settings: [] }) }
+  const runtime = { webStatus: () => ({ version: '0.0.0-test', settingsFile: '/tmp/config.jsonc' }) }
   const dispose = registerWebRoutes({ webServer, runtime, logger: {} })
-  assert.deepEqual([...webServer.routes.keys()], [`${WEB_PREFIX}/status`, `${WEB_PREFIX}/qr.png`, `${WEB_PREFIX}/pair`, `${WEB_PREFIX}/logout`, `${WEB_PREFIX}/config`])
+  assert.deepEqual(
+    [...webServer.routes.keys()],
+    [`${WEB_PREFIX}/status`, `${WEB_PREFIX}/qr.png`, `${WEB_PREFIX}/pair`, `${WEB_PREFIX}/logout`],
+    'the page has exactly: a snapshot, the image, pairing and sign-out — no config write',
+  )
 
   const route = webServer.routes.get(`${WEB_PREFIX}/status`)
   const ok = fakeResponse()
   route.handler(request('GET'), ok)
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  await tick()
   assert.equal(ok.state.status, 200)
   assert.equal(ok.json().version, '0.0.0-test')
 
@@ -90,13 +98,13 @@ test('pairing reports the PNG or the reason it did not start', async () => {
 
   const first = fakeResponse()
   route.handler(request('POST'), first)
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  await tick()
   assert.equal(first.state.status, 200)
   assert.equal(first.json().pngPath, 'C:\\tmp\\qr.png')
 
   const second = fakeResponse()
   route.handler(request('POST'), second)
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  await tick()
   assert.equal(second.state.status, 409)
   assert.match(second.json().error, /二维码/)
 
@@ -118,7 +126,7 @@ test('the QR route serves the pending image and 404s without one', async () => {
 
   const found = fakeResponse()
   route.handler(request('GET'), found)
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  await tick(10)
   assert.equal(found.state.status, 200)
   assert.equal(found.state.headers['content-type'], 'image/png')
 
@@ -126,39 +134,30 @@ test('the QR route serves the pending image and 404s without one', async () => {
   const other = fakeWebServer()
   registerWebRoutes({ webServer: other, runtime: { webQrPath: () => null }, logger: {} })
   other.routes.get(`${WEB_PREFIX}/qr.png`).handler(request('GET'), empty)
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  await tick()
   assert.equal(empty.state.status, 404)
 })
 
-test('config writes go through the runtime and report failures as 400', async () => {
+test('logout is a POST that reports what it removed', async () => {
   const webServer = fakeWebServer()
-  const saved = []
   const runtime = {
-    async webConfigure(key, value) {
-      if (key === 'bogus') throw new Error('没有「bogus」这个配置项')
-      saved.push({ key, value })
-      return { key, value, live: true }
+    async webLogout() {
+      return { paired: false, removed: 'acc-1', clearedOwners: ['a@im.wechat'] }
     },
   }
   registerWebRoutes({ webServer, runtime, logger: {} })
-  const route = webServer.routes.get(`${WEB_PREFIX}/config`)
+  const route = webServer.routes.get(`${WEB_PREFIX}/logout`)
 
   const ok = fakeResponse()
-  route.handler(request('POST', { body: JSON.stringify({ key: 'maxMessageLength', value: 900 }) }), ok)
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  route.handler(request('POST'), ok)
+  await tick()
   assert.equal(ok.state.status, 200)
-  assert.deepEqual(saved, [{ key: 'maxMessageLength', value: 900 }])
+  assert.equal(ok.json().removed, 'acc-1')
+  assert.deepEqual(ok.json().clearedOwners, ['a@im.wechat'])
 
-  const refused = fakeResponse()
-  route.handler(request('POST', { body: JSON.stringify({ key: 'bogus', value: 1 }) }), refused)
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.equal(refused.state.status, 400)
-  assert.match(refused.json().error, /bogus/)
-
-  const malformed = fakeResponse()
-  route.handler(request('POST', { body: '{not json' }), malformed)
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.equal(malformed.state.status, 400)
+  const wrongMethod = fakeResponse()
+  route.handler(request('GET'), wrongMethod)
+  assert.equal(wrongMethod.state.status, 405)
 })
 
 /**
@@ -197,10 +196,10 @@ function fakeContext() {
   }
 }
 
-test('a running plugin serves the tab and reflects config writes', async () => {
+test('a running plugin serves the tab, writes a documented file, and shows no form', async () => {
   const { ctx, routes, lines } = fakeContext()
   const runtime = apply(ctx, Config({}))
-  await new Promise((resolve) => setTimeout(resolve, 120))
+  await tick(120)
 
   assert.ok(routes.has(`${WEB_PREFIX}/status`), 'the settings tab needs its status route')
   assert.ok(
@@ -210,85 +209,35 @@ test('a running plugin serves the tab and reflects config writes', async () => {
 
   const status = runtime.webStatus()
   assert.equal(status.version, runtime.status().version)
-  const keys = status.settings.map((setting) => setting.key)
-  assert.ok(keys.includes('approvalMode'))
-  const mode = status.settings.find((setting) => setting.key === 'approvalMode')
-  assert.deepEqual(mode.options, ['ask', 'allow-readonly', 'all'], 'a union is rendered as a dropdown')
-  assert.equal(mode.live, true)
+  assert.equal(status.settingsFile, SETTINGS_FILE, 'the page needs the path to the commented file')
+  assert.equal(status.settings, undefined, 'the page no longer renders a form for every key')
 
-  const result = await runtime.webConfigure('maxMessageLength', 900)
-  assert.equal(result.value, 900)
-  assert.equal(runtime.config.maxMessageLength, 900)
-  const saved = JSON.parse(await fs.readFile(path.join(home, 'dsh-wechat', 'config.json'), 'utf8'))
-  assert.equal(saved.maxMessageLength, 900, 'the write reaches the same file /config writes')
+  const text = await fs.readFile(SETTINGS_FILE, 'utf8')
+  assert.match(text, /config\.jsonc/, 'the file explains its own path')
+  assert.match(text, /approvalMode/, 'every key is present')
+  assert.match(text, /\/\/ 审批策略/, 'each key carries a Chinese note')
+  assert.match(text, /allowedSenders/, 'the owner key is documented too')
 
-  await assert.rejects(() => runtime.webConfigure('nope', 1), /没有/)
-  await assert.rejects(() => runtime.webConfigure('approvalMode', 'sometimes'), /approvalMode/)
+  // The file round-trips: what the plugin wrote is what it reads back.
+  const values = await loadSettings()
+  assert.equal(values.approvalMode, 'ask')
 
   await runtime.stop()
   assert.equal(routes.size, 0, 'stopping removes the routes')
 })
 
-test('hiddenSettings keeps a key off the page without disabling it', async () => {
-  const { ctx } = fakeContext()
-  const runtime = apply(ctx, Config({}))
-  await new Promise((resolve) => setTimeout(resolve, 120))
-
-  const result = await runtime.webConfigure('hiddenSettings', ['enabled', 'pairingCode'])
-  assert.deepEqual(result.value, ['enabled', 'pairingCode'], 'an array is accepted from the page or /config')
-
-  const status = runtime.webStatus()
-  const keys = status.settings.map((setting) => setting.key)
-  assert.ok(!keys.includes('enabled'), 'a hidden key must not be rendered')
-  assert.ok(!keys.includes('pairingCode'))
-  assert.ok(keys.includes('approvalMode'), 'everything else stays')
-  assert.deepEqual(status.hiddenSettings, ['enabled', 'pairingCode'])
-
-  // Hiding is presentation only: the value is still in the config and still writable.
-  assert.equal(runtime.config.enabled, true)
-  await runtime.webConfigure('enabled', false)
-  assert.equal(runtime.config.enabled, false)
-
-  const text = await runtime.configCommand('wx-hidden', '')
-  assert.match(text, /enabled = .*设置页已隐藏/)
-  assert.ok(!/approvalMode = .*设置页已隐藏/.test(text), 'only the hidden ones are marked')
-
-  await runtime.stop()
-})
-
-test('logout is a POST that reports what it removed', async () => {
-  const webServer = fakeWebServer()
-  const runtime = {
-    async webLogout() {
-      return { paired: false, removed: 'acc-1', clearedOwners: ['a@im.wechat'] }
-    },
-  }
-  registerWebRoutes({ webServer, runtime, logger: {} })
-  const route = webServer.routes.get(`${WEB_PREFIX}/logout`)
-
-  const ok = fakeResponse()
-  route.handler(request('POST'), ok)
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.equal(ok.state.status, 200)
-  assert.equal(ok.json().removed, 'acc-1')
-  assert.deepEqual(ok.json().clearedOwners, ['a@im.wechat'])
-
-  const wrongMethod = fakeResponse()
-  route.handler(request('GET'), wrongMethod)
-  assert.equal(wrongMethod.state.status, 405)
-})
-
 test('the allowlist keeps exactly one owner, whichever door it comes through', async () => {
   const { ctx } = fakeContext()
   const runtime = apply(ctx, Config({}))
-  await new Promise((resolve) => setTimeout(resolve, 120))
+  await tick(120)
 
-  const result = await runtime.webConfigure('allowedSenders', ['a@im.wechat', 'b@im.wechat'])
-  assert.deepEqual(result.value, ['b@im.wechat'], 'the id typed last wins')
-  assert.deepEqual(runtime.config.allowedSenders, ['b@im.wechat'])
-
+  await runtime.configCommand('wx-owner', 'allowedSenders a@im.wechat')
+  assert.deepEqual(runtime.config.allowedSenders, ['a@im.wechat'])
   await runtime.configCommand('wx-owner', 'allowedSenders c@im.wechat，d@im.wechat')
-  assert.deepEqual(runtime.config.allowedSenders, ['d@im.wechat'], '/config clamps too')
+  assert.deepEqual(runtime.config.allowedSenders, ['d@im.wechat'], 'the id typed last wins — one owner, not a list')
+
+  const saved = await loadSettings()
+  assert.deepEqual(saved.allowedSenders, ['d@im.wechat'], 'the file on disk agrees')
 
   await runtime.stop()
 })
@@ -296,7 +245,7 @@ test('the allowlist keeps exactly one owner, whichever door it comes through', a
 test('signing out deletes the credential and hands the plugin to nobody', async () => {
   const { ctx, lines } = fakeContext()
   const runtime = apply(ctx, Config({}))
-  await new Promise((resolve) => setTimeout(resolve, 120))
+  await tick(120)
 
   const accounts = path.join(home, 'dsh-wechat', 'accounts')
   await fs.mkdir(accounts, { recursive: true })
@@ -314,7 +263,7 @@ test('signing out deletes the credential and hands the plugin to nobody', async 
   assert.deepEqual(runtime.config.allowedSenders, [], 'the next person to scan becomes the owner')
   assert.equal(runtime.client, null, 'signing out stops the transport')
 
-  const saved = JSON.parse(await fs.readFile(path.join(home, 'dsh-wechat', 'config.json'), 'utf8'))
+  const saved = await loadSettings()
   assert.deepEqual(saved.allowedSenders, [], 'the file on disk agrees')
   assert.ok(lines.some((line) => line.includes('signed out acc-1')), 'the journal records the sign-out')
 

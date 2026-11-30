@@ -13,6 +13,22 @@ process.env.DSH_HOME = home
 const { apply } = await import('../src/index.js')
 const { Config } = await import('../src/config.js')
 const { isPromptAnswer } = await import('../src/runtime.js')
+const { SETTINGS_FILE } = await import('../src/state/settings.js')
+
+/**
+ * Forget the settings file this profile created.
+ *
+ * `config.jsonc` is authoritative once it exists (that is what makes it worth commenting),
+ * so a test that wants to prove what a loader-level `Config({...})` does has to start from
+ * no file at all — otherwise it would be testing the seed the previous test wrote.
+ */
+async function forgetSettingsFile() {
+  await fs.rm(SETTINGS_FILE, { force: true })
+}
+
+// Every case starts from "no file": the seed one test writes would otherwise decide what
+// the next test's loader-level Config means.
+test.beforeEach(forgetSettingsFile)
 
 // The approval prompt is sent from inside the turn that is waiting for the answer, so
 // its reply has to jump that conversation's queue (see `Runtime#shouldBypass`).

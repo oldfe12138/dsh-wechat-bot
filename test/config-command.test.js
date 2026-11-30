@@ -47,8 +47,10 @@ test('a write reaches the instance and the settings file', async () => {
   assert.ok(reply.includes('已生效'))
   const saved = await loadSettings()
   assert.equal(saved.approvalMode, 'allow-readonly')
-  const onDisk = JSON.parse(await fs.readFile(SETTINGS_FILE, 'utf8'))
-  assert.equal(onDisk.approvalMode, 'allow-readonly')
+  // The file keeps its comments, so it is JSONC: read it back through the same parser.
+  const text = await fs.readFile(SETTINGS_FILE, 'utf8')
+  assert.match(text, /\/\/ 审批策略/, 'the rewritten file still documents each key')
+  assert.ok(text.includes('"approvalMode": "allow-readonly"'))
 })
 
 test('numbers keep their schema bounds and a bad value changes nothing', async () => {

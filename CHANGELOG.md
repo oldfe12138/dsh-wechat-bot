@@ -5,6 +5,30 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.6.0] — unreleased
+
+### Changed
+
+- **The settings tab is down to the QR, the connection state and sign-out.** The page no longer
+  renders a form: the settings live in a file, and a page that pretends to be their only home makes
+  them harder to find, not easier. It now shows the path of that file and says that every key is
+  commented there.
+- **Configuration moved to `~/.dsh/dsh-wechat/config.jsonc`.** Same schema and same validation,
+  but JSONC: every key carries what it does (Chinese), the schema description (English) and its
+  default. Values survive a rewrite; hand-written notes do not (the file is re-rendered in schema
+  order). An old `config.json` is read once and renamed `config.json.bak`; a key with the wrong
+  type is ignored with one log line instead of breaking startup.
+
+### Removed
+
+- `hiddenSettings` and `POST /dsh-wechat/config` — with no form there is nothing to hide, and
+  `/config` (in chat) is still the quick way to read or change a value.
+
+### Added
+
+- **Scanning the QR now makes you the owner.** Pairing writes `allowedSenders: [<scanner>]`, so a
+  fresh install needs no id pasted in before the first message.
+
 ## [0.5.0] — unreleased
 
 ### Added

@@ -97,10 +97,11 @@ test('applying the client bundle claims the settings tab', () => {
 
 test('the bundle talks to the routes the host actually serves', () => {
   const source = fs.readFileSync(BUNDLE, 'utf8')
-  for (const route of ['/dsh-wechat/status', '/dsh-wechat/pair', '/dsh-wechat/config', '/dsh-wechat/qr.png']) {
+  for (const route of ['/dsh-wechat/status', '/dsh-wechat/pair', '/dsh-wechat/qr.png', '/dsh-wechat/logout']) {
     assert.ok(source.includes(route), `the page should call ${route}`)
   }
   assert.ok(source.includes('x-dsh-wechat'), 'every request carries the header the routes require')
+  assert.equal(source.includes('/dsh-wechat/config'), false, 'configuration is a file now, so nothing posts to /config')
 })
 
 test('the QR pixels come through fetch, because an <img src> cannot send the guard header', () => {
@@ -116,12 +117,21 @@ test('the QR pixels come through fetch, because an <img src> cannot send the gua
   assert.equal(/h\("img",\s*\{\s*src:\s*`\/dsh-wechat\/qr\.png/.test(source), false)
 })
 
-test('the page offers one owner and a way to sign out', () => {
+test('the page points at the commented file instead of rendering a form', () => {
   const source = fs.readFileSync(BUNDLE, 'utf8')
-  // One person, not a list: a second id would be a second person driving this machine.
-  assert.ok(source.includes('function OwnerCard('), 'the owner card replaces the allowlist editor')
-  assert.equal(source.includes('function AllowlistCard('), false, 'the list editor is gone')
-  assert.ok(source.includes('onSave("allowedSenders", [value])'), 'typing an id replaces the owner')
+  assert.ok(source.includes('function ConfigFileCard('), 'one card names the file')
+  assert.ok(source.includes('status.settingsFile'), 'the path comes from the host, not from a guess')
+  assert.ok(source.includes('config.jsonc'), 'the file name is spelled out')
+  assert.ok(source.includes('/config'), 'the chat command is still offered as the alternative')
+  // The 27-field form is gone on purpose: half the keys need a sentence, and a form cannot
+  // carry one. Comments in the file do.
+  assert.equal(source.includes('function SettingField('), false, 'no per-key form controls')
+  assert.equal(source.includes('function OwnerCard('), false, 'the owner is set by scanning, not by typing')
+  assert.equal(source.includes('settings.map('), false, 'the settings grid is gone')
+})
+
+test('the page offers a way to sign out', () => {
+  const source = fs.readFileSync(BUNDLE, 'utf8')
   assert.ok(source.includes('t("退出登录", "sign out")'), 'the status card needs a sign-out button')
   assert.ok(source.includes('api("/dsh-wechat/logout", {})'), 'signing out must reach the route that deletes the credential')
   assert.ok(source.includes('window.confirm('), 'signing out asks first, because it deletes the credential')

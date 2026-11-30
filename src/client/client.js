@@ -168,72 +168,19 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * One person, not a list.
+		 * Where the knobs live.
 		 *
-		 * The plugin drives a machine, so a second id in the allowlist means a second person
-		 * can run commands on it. The page therefore exposes a single slot: typing an id
-		 * replaces the current one, and the server clamps the array to one entry anyway.
+		 * Everything configurable used to be a form on this page. That made the page the only
+		 * place to discover a key and the only place to explain it, and half the keys need a
+		 * sentence anyway. The file does both jobs better, so the page just says where it is.
 		 */
-		function OwnerCard({ status, onSave, busy }) {
-			const [draft, setDraft] = React.useState("");
-			const list = ((status && status.allowedSenders) || []).slice(0, 1);
-			const owner = list.length > 0 ? list[0] : null;
-			const set = () => {
-				const value = draft.trim();
-				if (value === "") return;
-				setDraft("");
-				onSave("allowedSenders", [value]);
-			};
+		function ConfigFileCard({ status }) {
+			const file = (status && status.settingsFile) || "";
 			return h("div", { style: styles.card },
-				h("div", { style: styles.title }, t("使用者（一次只有一个人）", "The one person who may use it")),
-				h("div", { style: styles.sub }, t("只有这个微信 ID 会被处理。换人时填新的 ID，旧的会被替换；留空等于谁都不理（扫码登录的那个人会被自动设成使用者）。", "Only this WeChat id is served. Pasting a new id replaces the old one; an empty slot serves nobody (whoever scans the QR becomes the owner).")),
-				owner === null
-					? h("div", { style: styles.notice }, t("还没有使用者。", "No owner yet."))
-					: h("div", { style: styles.row },
-						h("span", { style: styles.mono }, owner),
-						h("button", { type: "button", style: styles.danger, disabled: busy, onClick: () => onSave("allowedSenders", []) }, t("移除", "remove"))),
-				h("div", { style: { display: "flex", gap: 8 } },
-					h("input", {
-						style: styles.input,
-						value: draft,
-						placeholder: t("粘贴这个人的 wxid，例如 o9cq80_…@im.wechat", "paste that person's wxid, e.g. o9cq80_…@im.wechat"),
-						onChange: (event) => setDraft(event.target.value),
-						onKeyDown: (event) => {
-							if (event.key === "Enter") set();
-						},
-					}),
-					h("button", { type: "button", style: styles.button, disabled: busy || draft.trim() === "", onClick: set }, owner === null ? t("设为他", "set") : t("换人", "replace"))));
-		}
-
-		function SettingField({ setting, onSave, busy }) {
-			const [draft, setDraft] = React.useState(setting.value);
-			React.useEffect(() => setDraft(setting.value), [setting.value]);
-			const commit = (value) => onSave(setting.key, value);
-			let control = null;
-			if (setting.type === "boolean") {
-				control = h("input", { type: "checkbox", checked: setting.value === true, disabled: busy, onChange: (event) => commit(event.target.checked) });
-			} else if (setting.type === "union" || setting.type === "array") {
-				const options = Array.isArray(setting.options) ? setting.options : undefined;
-				control = options
-					? h("select", { style: styles.input, value: String(setting.value), disabled: busy, onChange: (event) => commit(event.target.value) },
-						options.map((option) => h("option", { key: option, value: option }, option)))
-					: h("input", { style: styles.input, value: String(setting.value), disabled: busy, onChange: (event) => setDraft(event.target.value), onBlur: () => commit(draft) });
-			} else if (setting.type === "number") {
-				control = h("div", { style: { display: "flex", gap: 8, alignItems: "center" } },
-					h("input", { style: styles.input, type: "number", value: String(draft), disabled: busy, onChange: (event) => setDraft(event.target.value) }),
-					h("button", { type: "button", style: styles.button, disabled: busy, onClick: () => commit(Number(draft)) }, t("保存", "save")),
-					/ms$/i.test(setting.key) ? h("span", { style: styles.sub }, formatMs(setting.value)) : null);
-			} else {
-				control = h("div", { style: { display: "flex", gap: 8 } },
-					h("input", { style: styles.input, value: String(draft ?? ""), disabled: busy, onChange: (event) => setDraft(event.target.value) }),
-					h("button", { type: "button", style: styles.button, disabled: busy, onClick: () => commit(String(draft ?? "")) }, t("保存", "save")));
-			}
-			return h("div", { key: setting.key, style: { display: "contents" } },
-				h("div", null,
-					h("div", { style: styles.label }, setting.label),
-					h("div", { style: styles.sub }, h("span", { style: styles.mono }, setting.key), setting.live ? ` · ${t("立即生效", "live")}` : ` · ${t("需重载", "needs reload")}`)),
-				control,
-				setting.description ? h("div", { style: styles.hint }, setting.description) : null);
+				h("div", { style: styles.title }, t("配置", "Configuration")),
+				h("div", { style: styles.sub }, t("所有配置项都在这个文件里，每一项上面都写了说明。改完保存，重启 DSH 生效。", "Every setting lives in this file, each one commented. Edit it, save, then restart DSH.")),
+				h("div", { style: styles.mono }, file === "" ? "config.jsonc" : file),
+				h("div", { style: styles.hint }, t("也可以在微信里用 /config 查看和修改（部分项即时生效），/diag 给出当前取值。", "You can also read and change it from the chat with /config (some keys apply live); /diag prints the current values.")));
 		}
 
 		function WeChatSettingsPage() {
@@ -309,33 +256,14 @@ window.__ModuleLoader__.load({
 				}
 			};
 
-			const save = async (key, value) => {
-				setBusy(true);
-				setError("");
-				try {
-					const result = await api("/dsh-wechat/config", { key, value });
-					setNotice(result.live === true ? t("已保存并生效。", "Saved and applied.") : t("已保存；这一项要重启 DSH 才生效。", "Saved; this one needs a DSH restart."));
-					await refresh();
-				} catch (failure) {
-					setError(String(failure && failure.message ? failure.message : failure));
-				} finally {
-					setBusy(false);
-				}
-			};
-
 			if (status === null) {
 				return h("div", { style: styles.page }, h("div", { style: styles.sub }, error === "" ? t("正在读取微信插件状态…", "Reading the plugin state…") : error));
 			}
 
-			const settings = (status.settings || []).filter((setting) => setting.key !== "allowedSenders");
 			return h("div", { style: styles.page },
 				h(StatusCard, { status, onPair: pair, onLogout: logout, busy, error }),
 				notice === "" ? null : h("div", { style: styles.sub }, notice),
-				h(OwnerCard, { status, onSave: save, busy }),
-				h("div", { style: styles.card },
-					h("div", { style: styles.title }, t("收发与审批", "Delivery and approvals")),
-					h("div", { style: styles.sub }, t("和聊天里的 /config 读写同一份配置：", "The same file /config writes in the chat: "), h("span", { style: styles.mono }, status.stateRoot ? `${status.stateRoot}/config.json` : "config.json")),
-					h("div", { style: styles.grid }, settings.map((setting) => h(SettingField, { key: setting.key, setting, onSave: save, busy })))),
+				h(ConfigFileCard, { status }),
 				h("div", { style: styles.sub },
 					t("插件版本 ", "plugin "), status.version, " · ",
 					t("宿主上没有这个页面时，聊天里的 /diag 与 /config 仍然可用。", "/diag and /config keep working in the chat.")));

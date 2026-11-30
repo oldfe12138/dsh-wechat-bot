@@ -14,15 +14,7 @@
  * bridge (M3) replaces `handleMessage`'s reply; nothing else moves.
  * @module dsh-wechat-remote/runtime
  */
-import {
-  applySetting,
-  coerceSetting,
-  describeSetting,
-  isSettingKey,
-  LIVE_SETTING_KEYS,
-  META_SETTING_KEYS,
-  SETTING_KEYS,
-} from './config.js'
+import { applySetting, coerceSetting, describeSetting, LIVE_SETTING_KEYS, SETTING_KEYS } from './config.js'
 import fs from 'node:fs/promises'
 import { PLUGIN_VERSION } from './version.js'
 import { ILinkClient } from './transport/client.js'
@@ -30,7 +22,14 @@ import { createInboundScheduler } from './transport/inbound.js'
 import { createAllowlist } from './security/allowlist.js'
 import { pickAccount, removeAccount } from './state/accounts.js'
 import { ACCOUNTS_DIR, INBOX_DIR, LOGS_DIR, STATE_ROOT, SYNC_DIR, inboxDir } from './state/paths.js'
-import { loadSettings, mergeSettings, writeSettings } from './state/settings.js'
+import {
+  ensureSettingsFile,
+  lastProblems,
+  loadSettings,
+  mergeSettings,
+  SETTINGS_FILE,
+  writeSettings,
+} from './state/settings.js'
 import { SessionBridge } from './bridge/session-bridge.js'
 import { createAgentRouteResolver } from './bridge/model-route.js'
 import { InteractionRouter, parseDecision } from './bridge/interactions.js'
@@ -218,7 +217,13 @@ export class Runtime {
       return
     }
 
+    // The file is the only settings interface now, so a fresh install gets a documented
+    // one instead of nothing: people open it, and comments are where the explanation lives.
+    await ensureSettingsFile(this.config).catch((error) => {
+      this.logger.warn?.(`could not create the settings file: ${String(error)}`)
+    })
     const settings = await loadSettings()
+    for (const problem of lastProblems) this.logger.warn?.(`ignored settings entry — ${problem}`)
     this.config = mergeSettings(this.config, settings)
     if (!this.config.enabled) {
       this.logger.info(`v${PLUGIN_VERSION} loaded but disabled; set enabled to start the WeChat long-poll loop`)
@@ -262,7 +267,7 @@ export class Runtime {
       },
     })
     if (this.config.allowedSenders.length === 0 && this.config.pairingCode === '') {
-      this.logger.warn('the allowlist is empty and no pairing code is set: every message will be ignored (fill allowedSenders in ~/.dsh/dsh-wechat/config.json)')
+      this.logger.warn('the allowlist is empty and no pairing code is set: every message will be ignored (fill allowedSenders in ~/.dsh/dsh-wechat/config.jsonc)')
     }
 
     this.bridge = new SessionBridge({
@@ -399,7 +404,18 @@ export class Runtime {
     // Restart on the new account once the scan lands. `stop()` then `start()` re-reads the
     // account list, rebuilds the transport and registers the listeners again.
     void accountIdPromise
-      .then(async () => {
+      .then(async (paired) => {
+        // Whoever proves they hold the WeChat account becomes the one person this plugin
+        // listens to. Doing it here — not only when the first message arrives — means the
+        // allowlist is correct even if nobody writes before a restart.
+        const owner = typeof paired?.userId === 'string' ? paired.userId.trim() : ''
+        if (owner !== '') {
+          this.config.allowedSenders = [owner]
+          await writeSettings({ allowedSenders: [owner] }).catch((error) => {
+            this.logger.warn?.(`could not record ${owner} as the owner: ${String(error)}`)
+          })
+          this.logger.info(`${owner} scanned the code and is now the only user`)
+        }
         this.logger.info('pairing finished; restarting the transport on the new account')
         await this.stop()
         await this.start()
@@ -443,34 +459,21 @@ export class Runtime {
    * Everything the settings page shows, as JSON.
    *
    * Deliberately excludes the bot token and the cookie cursor: the page only needs to know
-   * whether it is paired, on which account, and what the settings currently are.
+   * whether it is paired, on which account, and who is allowed to talk to it. The settings
+   * themselves are not here — they live in a commented file, and the page points at it
+   * instead of rendering a form for 27 keys nobody changes twice.
    */
   webStatus() {
-    const hidden = new Set(this.config.hiddenSettings ?? [])
-    const settings = SETTING_KEYS.filter(({ key }) => !hidden.has(key)).map(({ key, label }) => {
-      const described = describeSetting(key)
-      return {
-        key,
-        label,
-        type: described?.type ?? 'string',
-        default: described?.default,
-        description: described?.description ?? '',
-        value: this.config[key],
-        live: LIVE_SETTING_KEYS.has(key),
-        ...(Array.isArray(described?.options) ? { options: described.options } : {}),
-      }
-    })
     return {
       version: PLUGIN_VERSION,
       state: this.state,
       enabled: this.config.enabled,
       stateRoot: STATE_ROOT,
+      settingsFile: SETTINGS_FILE,
       account: this.client?.status() ?? null,
       allowedSenders: this.config.allowedSenders,
       lastError: this.lastError,
       route: this.lastRoute ?? null,
-      settings,
-      hiddenSettings: [...hidden],
       pairing: {
         inFlight: this.pairing?.inFlight === true,
         qrPath: this.webQrPath(),
@@ -491,31 +494,6 @@ export class Runtime {
   async webPair() {
     const { pngPath } = await this.pairWithWeChat()
     return { pngPath, expiresInMs: QR_TTL_MS }
-  }
-
-  /**
-   * Apply one setting from the settings page.
-   *
-   * Same path `/config` takes: schemastery validates the whole object, the value is
-   * persisted, and the pieces that are read on every message pick it up immediately.
-   *
-   * @param {string} key
-   * @param {unknown} value
-   * @returns {Promise<{ key: string, value: unknown, live: boolean }>}
-   */
-  async webConfigure(key, value) {
-    const known = isSettingKey(key)
-    if (!known) throw new Error(`没有「${String(key)}」这个配置项`)
-    const wanted = key === 'allowedSenders' ? singleOwner(value) : value
-    const next = applySetting(this.config, key, wanted)
-    const applied = next[key]
-    this.config[key] = applied
-    await writeSettings({ [key]: applied }).catch((error) => {
-      this.logger.error(`could not persist ${key}: ${String(error)}`)
-    })
-    if (key === 'allowedSenders') this.allowlist?.setAll(applied)
-    if (key === 'pairingCode') this.allowlist?.setPairingCode(applied)
-    return { key, value: applied, live: LIVE_SETTING_KEYS.has(key) }
   }
 
   /**
@@ -878,25 +856,24 @@ export class Runtime {
 
     const suffix = LIVE_SETTING_KEYS.has(key)
       ? '已生效。'
-      : '已写进 config.json；这一项要重载插件（重启 App）才生效。'
+      : '已写进 config.jsonc；这一项要重载插件（重启 App）才生效。'
     return `已把「${key}」改成 ${formatSettingValue(key, applied)}。${suffix}`
   }
 
   /** @returns {string} */
   #configList() {
-    const hidden = new Set(this.config.hiddenSettings ?? [])
-    const lines = [...SETTING_KEYS, ...META_SETTING_KEYS].map(({ key, label }) => {
+    const lines = SETTING_KEYS.map(({ key, label }) => {
       const described = describeSetting(key)
       const value = formatSettingValue(key, this.config[key])
       const changed = JSON.stringify(this.config[key]) === JSON.stringify(described?.default) ? '' : ' *'
-      return `${key} = ${value}${changed}${hidden.has(key) ? '（设置页已隐藏）' : ''} · ${label}`
+      return `${key} = ${value}${changed} · ${label}`
     })
     return [
       '配置（* = 和默认值不同；/config <键> 看说明，/config <键> <值> 修改）：',
       ...lines,
       '',
       '改完立即生效的项会直接应用到当前实例；其余需要重启 App。',
-      '设置页显示哪些项由 /config hiddenSettings 控制，例如：/config hiddenSettings enabled,pairingCode',
+      '同样的内容在 ~/.dsh/dsh-wechat/config.jsonc 里，每一项都带注释。',
     ].join('\n')
   }
 

@@ -194,20 +194,16 @@ if (fs.existsSync(profilePatchPath)) {
 
 // 4. Settings. They are never written into the loader patch: the patch is owned
 //    by whichever bundle mounted the row, and a reinstall would rewrite it. The
-//    plugin reads operator settings from its own state file (see src/config.js).
-const settingsPath = path.join(dshHome, 'dsh-wechat', 'config.json')
-if (!fs.existsSync(settingsPath)) {
-  fs.mkdirSync(path.dirname(settingsPath), { recursive: true })
-  fs.writeFileSync(settingsPath, `${JSON.stringify({ allowedSenders: [] }, null, 2)}\n`, { mode: 0o600 })
-  log(`wrote settings template → ${settingsPath}`)
-}
+//    plugin reads operator settings from its own commented file (see
+//    src/state/settings.js) and writes the file itself on first start, so the
+//    installer only reports where it will be.
+const settingsPath = path.join(dshHome, 'dsh-wechat', 'config.jsonc')
 
 log(
   `\n完成。接下来：\n` +
-    `  1. node ${path.join(targetDir, 'bin', 'login.mjs')}   # 扫码绑定微信\n` +
-    `  2. 重启 DSH\n` +
+    `  1. 重启 DSH（没有绑定时打开 设置 → 微信 会自动出二维码；也可以跑 node ${path.join(targetDir, 'bin', 'login.mjs')}）\n` +
     `\n注意：这一步只是复制文件。如果 profile 的依赖里还写着已发布版本，\n` +
     `DSH 下次启动执行 pnpm install 时可能把这份副本换回去。\n` +
     `设置与凭据在 ${path.join(dshHome, 'dsh-wechat')}，重装不会丢。\n` +
-    `allowedSenders 为空表示谁都不允许（含扫码的本人），先跑 login.mjs 或填上自己的 wxid。\n`,
+    `配置在 ${settingsPath}，每一项都带注释；第一次启动时自动生成。\n`,
 )

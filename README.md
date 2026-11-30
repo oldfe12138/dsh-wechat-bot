@@ -4,7 +4,7 @@
 
 Drive a [DeepSeek Harness](https://github.com/deepseek-ai) agent from personal WeChat: scan a QR code, send a message, watch the agent work on the machine at home, answer its approval prompts from your phone, and get the file it produced back in the chat.
 
-> Status: **M7 — packaged.** Transport, pairing, the session bridge, approvals, in-chat queueing, the return leg (long code blocks become files, `/send <path>`), inbound attachments, `/config` and a **设置 → 微信 tab** all work on a live host. Pairing and configuration happen in DSH itself now: the settings tab shows the QR, the connection state and every config key, so a market install needs no terminal at all (`/wechat-pair` and `/config` remain for chat-only setups). See [docs/15-设置页.md](docs/15-设置页.md) for the tab, [docs/11-配置与设置页.md](docs/11-配置与设置页.md) for why `/config` came first, and [docs/04-M3-会话桥接.md](docs/04-M3-会话桥接.md), [docs/05-M4-审批与问答.md](docs/05-M4-审批与问答.md), [docs/08-并发消息与排队.md](docs/08-并发消息与排队.md), [docs/09-产物与文件回传.md](docs/09-产物与文件回传.md), [docs/10-入站媒体.md](docs/10-入站媒体.md), [docs/14-上架插件市场.md](docs/14-上架插件市场.md) for the rest. Slash commands (`/new` `/list` `/use` `/status` `/cancel` `/send` `/ws` `/queue` `/drop` `/config` `/diag` `/help`) answer without spending tokens.
+> Status: **M7 — packaged.** Transport, pairing, the session bridge, approvals, in-chat queueing, the return leg (long code blocks become files, `/send <path>`), inbound attachments, `/config` and a **设置 → 微信 tab** all work on a live host. Pairing and sign-out happen in DSH itself now: the tab shows the QR, the connection state and where the settings file is, so a market install needs no terminal at all (`/wechat-pair` and `/config` remain for chat-only setups). Configuration lives in `~/.dsh/dsh-wechat/config.jsonc` — one commented line per key, see [Configuration](#configuration). See [docs/15-设置页.md](docs/15-设置页.md) for the tab, [docs/11-配置与设置页.md](docs/11-配置与设置页.md) for why `/config` came first, and [docs/04-M3-会话桥接.md](docs/04-M3-会话桥接.md), [docs/05-M4-审批与问答.md](docs/05-M4-审批与问答.md), [docs/08-并发消息与排队.md](docs/08-并发消息与排队.md), [docs/09-产物与文件回传.md](docs/09-产物与文件回传.md), [docs/10-入站媒体.md](docs/10-入站媒体.md), [docs/14-上架插件市场.md](docs/14-上架插件市场.md) for the rest. Slash commands (`/new` `/list` `/use` `/status` `/cancel` `/send` `/ws` `/queue` `/drop` `/config` `/diag` `/help`) answer without spending tokens.
 
 > **个人自用项目 / A personal tool.** 这个插件是作者自己用的工具，顺手开源：没有商业支持、
 > 没有可用性承诺、没有安全审计。**请只在你自己的账号和自己的机器上使用**；因使用本项目造成的
@@ -53,24 +53,25 @@ node bin/login.mjs          # 扫码（终端用户可用这条代替 /wechat-pa
 
 `/wechat-pair` exists because a plugin installed from the market may never see a terminal: it writes the QR to a PNG (8 minutes of validity), and when the scan lands the transport restarts on the new account by itself.
 
-After pairing, message the bot from WeChat once. The first sender is remembered in `allowedSenders` only if you set `pairingCode`; otherwise add your own WeChat id to `allowedSenders` (an empty list denies everyone, including you).
+After pairing, message the bot from WeChat once. The account that scanned the QR is written into `allowedSenders` as the only owner, so the first message already works; `/config allowedSenders <id>` replaces that owner, and an empty list denies everyone.
 
 Uninstall with `node bin/install.mjs --uninstall`; credentials and settings stay in `~/.dsh/dsh-wechat/` until you delete that directory.
 
 ## Settings tab
 
-With the Web GUI there is a **微信** tab in DSH settings (`settings.section`, after Plugins). It covers the two things that otherwise need a terminal or a slash command:
+With the Web GUI there is a **微信** tab in DSH settings (`settings.section`, after Plugins). It answers two questions and nothing else:
 
-- **Pairing** — opening the tab generates a QR by itself and renders it with the time left; an expired one is replaced automatically while nothing is bound, so there is no button to race. The scan is picked up in the background and the transport restarts on the new account. Same flow as `/wechat-pair`.
-- **State and settings** — connection state, account, today's send count, current model route, the one owner who may use it, and every `SETTING_KEYS` entry rendered by type (checkbox, dropdown for `union`, number, text), each marked *live* or *needs reload*. Writes go through the same `applySetting` validation and the same `config.json` as `/config`.
-- **One person, one slot** — the plugin drives a machine, so the allowlist holds a single id and typing a new one replaces it; `Sign out` deletes the stored bot credential, clears the owner and shows a fresh QR right away.
-- **A shorter page** — `hiddenSettings` lists keys the tab should not render; they stay editable from the chat (`/config hiddenSettings enabled,pairingCode`). `/config` marks them「设置页已隐藏」.
+- **Is it connected?** — state dot (polling / expired / stalled / unbound), account id, today's send count, current model route. **Opening the tab generates the QR by itself** and renders it with the time left; an expired one is replaced automatically while nothing is bound. The scan is picked up in the background, the scanner becomes the one owner, and the transport restarts on the new account. Same flow as `/wechat-pair`.
+- **How do I switch accounts?** — `Sign out` deletes the stored bot credential, clears the owner and shows a fresh QR right away. That is the whole point: one person, one slot, no stale bot left behind.
+- **Where do I change settings?** — the page shows the path of `config.jsonc` and says so in words; it renders no form. The file carries a comment above every key, and the chat keeps `/config` for quick edits.
 
-The page talks to five same-origin routes under `/dsh-wechat` (`status`, `pair`, `qr.png`, `config`, `logout`); every request must carry an `x-dsh-wechat: 1` header, and cross-site callers get 403 because those routes answer no CORS preflight. No bot token is ever returned. In a profile without a web server (headless, tui) the tab simply stays hidden and the slash commands keep working — see [docs/15-设置页.md](docs/15-设置页.md).
+The page talks to four same-origin routes under `/dsh-wechat` (`status`, `pair`, `qr.png`, `logout`); every request must carry an `x-dsh-wechat: 1` header, and cross-site callers get 403 because those routes answer no CORS preflight. No bot token is ever returned. In a profile without a web server (headless, tui) the tab simply stays hidden and the slash commands keep working — see [docs/15-设置页.md](docs/15-设置页.md).
 
 ## Configuration
 
-Settings live in `~/.dsh/dsh-wechat/config.json` — editable from the settings tab, from `/config`, or by hand — never in the loader patch: a patch row that mounts the plugin a second time would run a second long-poll loop over the same account.
+Settings live in `~/.dsh/dsh-wechat/config.jsonc` — **JSONC**, so every key carries a comment: what it does (Chinese), what the schema says (English) and its default. Edit it and restart DSH; `/config` reads and writes the same file when you would rather not open an editor. It is never in the loader patch: a patch row that mounts the plugin a second time would run a second long-poll loop over the same account.
+
+The file is written back in schema order, so hand-written notes are replaced by the generated ones while your **values** survive. A key with a bad type or an unknown name is ignored (one line in the log and `/diag`) instead of stopping the plugin, and an old `config.json` is read once then renamed `config.json.bak`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -89,7 +90,6 @@ Settings live in `~/.dsh/dsh-wechat/config.json` — editable from the settings 
 | `sendIntervalMs` | `1200` | Floor between two sends |
 | `sendJitter` | `0.25` | Each gap is stretched by up to 25%, so replies do not arrive on a metronome |
 | `dailyMessageLimit` | `400` | Hard ceiling per local day; a reply loop stops instead of flooding. `0` disables |
-| `hiddenSettings` | `[]` | Keys the settings tab should not render (they stay editable via `/config`), e.g. `["enabled", "pairingCode"]` |
 | `proactiveWindowMs` | `86400000` | A non-reply push (completion notice) is only sent if the user wrote within this window. `0` disables proactive pushes |
 | `quietHours` | `""` | e.g. `23:00-08:00`; approvals still break through |
 
