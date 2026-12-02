@@ -41,6 +41,7 @@ import { toPlainText } from './bridge/markdown.js'
 import { formatBytes, MAX_OUTBOUND_FILE_BYTES, planCodeFiles, resolveSendPath, timestamp } from './bridge/outbox.js'
 import { createInboundMedia, describeAttachment } from './media/inbound.js'
 import { createPairing, QR_TTL_MS } from './pairing.js'
+import { registerWeChatTools, sessionIdOf } from './tools.js'
 import { registerWebRoutes } from './web/routes.js'
 import { CDN_BASE_URL } from '../vendor/openclaw-weixin/auth/accounts.js'
 import path from 'node:path'
@@ -179,6 +180,9 @@ export class Runtime {
     this.commands = null
     /** @type {(() => void)[]} */
     this.disposers = []
+    /** @type {(() => void)[]} tool registrations live apart: they must not be
+     * mistaken for the approval listeners' `interactionsJoined` probe. */
+    this.toolDisposers = []
     /** @type {boolean} whether the approval/question waterfalls were joined at all. */
     this.interactionsJoined = false
     /** @type {Map<string, string | undefined>} */
@@ -248,6 +252,7 @@ export class Runtime {
     this.pairing = createPairing({ logger: this.logger })
     this.#registerHostCommands()
     this.#registerWebRoutes()
+    await this.#registerTools()
 
     const account = await pickAccount(this.config.accountId)
     if (account === null) {
@@ -391,6 +396,29 @@ export class Runtime {
     } catch (error) {
       this.logger.warn?.(`could not register /wechat-pair: ${String(error)}`)
     }
+  }
+
+  /**
+   * Give the model a way to hand files over.
+   *
+   * `/send <path>` needs somebody to type it, so "把报告发我" used to produce prose
+   * instead of a file. The tool closes that gap; it is registered even before an
+   * account exists, because a tool that appears after pairing is a tool nobody finds.
+   */
+  async #registerTools() {
+    const tools = this.ctx.get?.('tools')
+    const dispose = await registerWeChatTools({
+      tools,
+      logger: this.logger,
+      sessionIdOf,
+      workdirOf: (conversationId) => this.#workdir(conversationId),
+      conversationOf: (sessionId) => (typeof sessionId === 'string' ? conversationForSession(sessionId) : null),
+      send: (conversationId, rawPath, caption) => this.sendFileForTool(conversationId, rawPath, caption),
+    }).catch((error) => {
+      this.logger.warn?.(`could not register the wechat_send_file tool: ${String(error)}`)
+      return null
+    })
+    if (typeof dispose === 'function') this.toolDisposers.push(dispose)
   }
 
   /**
@@ -554,6 +582,11 @@ export class Runtime {
       } catch {}
     }
     await this.bridge?.dispose().catch(() => {})
+    for (const dispose of this.toolDisposers.splice(0)) {
+      try {
+        dispose()
+      } catch {}
+    }
     for (const held of this.waiting.values()) clearTimeout(held.timer)
     this.waiting.clear()
     this.queues.clear()
@@ -785,27 +818,58 @@ export class Runtime {
   async sendLocalFile(conversationId, rest) {
     const resolved = resolveSendPath(rest, this.#workdir(conversationId))
     if (!resolved.ok) return resolved.message
-    const stats = await fs.stat(resolved.path).catch(() => null)
-    if (stats === null) return `找不到这个文件：${resolved.path}`
-    if (!stats.isFile()) return `这不是文件：${resolved.path}`
-    if (stats.size === 0) return `这个文件是空的：${resolved.path}`
-    if (stats.size > MAX_OUTBOUND_FILE_BYTES) {
-      return `文件太大（${formatBytes(stats.size)}），微信这边最多 ${formatBytes(MAX_OUTBOUND_FILE_BYTES)}。`
+    try {
+      const sent = await this.#pushFile(conversationId, resolved.path, undefined)
+      this.logger.info(`sent <${resolved.path}> to ${conversationId} on request`)
+      return `已发送 ${sent.name}（${formatBytes(sent.bytes)}）。`
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
     }
-    if (this.client === null || this.client === undefined) return '传输层还没起来，发不了文件。'
+  }
+
+  /**
+   * The `wechat_send_file` tool: same delivery, but failures are thrown so the
+   * model sees why instead of a friendly string nobody parses.
+   * @param {string} conversationId
+   * @param {string} rawPath
+   * @param {string} [caption]
+   * @returns {Promise<{ path: string, name: string, bytes: number }>}
+   */
+  async sendFileForTool(conversationId, rawPath, caption) {
+    const resolved = resolveSendPath(rawPath, this.#workdir(conversationId))
+    if (!resolved.ok) throw new Error(resolved.message)
+    return this.#pushFile(conversationId, resolved.path, caption)
+  }
+
+  /**
+   * Validate one path and hand it to the transport.
+   * @param {string} conversationId
+   * @param {string} filePath absolute path
+   * @param {string} [caption]
+   * @returns {Promise<{ path: string, name: string, bytes: number }>}
+   */
+  async #pushFile(conversationId, filePath, caption) {
+    const stats = await fs.stat(filePath).catch(() => null)
+    if (stats === null) throw new Error(`找不到这个文件：${filePath}`)
+    if (!stats.isFile()) throw new Error(`这不是文件：${filePath}`)
+    if (stats.size === 0) throw new Error(`这个文件是空的：${filePath}`)
+    if (stats.size > MAX_OUTBOUND_FILE_BYTES) {
+      throw new Error(`文件太大（${formatBytes(stats.size)}），微信这边最多 ${formatBytes(MAX_OUTBOUND_FILE_BYTES)}。`)
+    }
+    if (this.client === null || this.client === undefined) throw new Error('传输层还没起来，发不了文件。')
+    const name = path.basename(filePath)
     try {
       await this.client.sendMedia({
-        filePath: resolved.path,
+        filePath,
         conversationId,
         contextToken: this.contextTokens.get(conversationId),
-        caption: `文件：${path.basename(resolved.path)}`,
+        caption: caption && caption.trim() !== '' ? caption : `文件：${name}`,
       })
-      this.logger.info(`sent <${resolved.path}> to ${conversationId} on request`)
-      return `已发送 ${path.basename(resolved.path)}（${formatBytes(stats.size)}）。`
     } catch (error) {
-      this.logger.error(`sending <${resolved.path}> failed: ${String(error)}`)
-      return `发送失败：${error instanceof Error ? error.message : String(error)}`
+      this.logger.error(`sending <${filePath}> failed: ${String(error)}`)
+      throw new Error(`发送失败：${error instanceof Error ? error.message : String(error)}`)
     }
+    return { path: filePath, name, bytes: stats.size }
   }
 
   /**

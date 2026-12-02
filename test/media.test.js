@@ -9,7 +9,7 @@ process.env.DSH_HOME = home
 
 const { Runtime, composePrompt } = await import('../src/runtime.js')
 const { Config } = await import('../src/config.js')
-const { buildName, createInboundMedia, describeAttachment, extensionForMime } = await import('../src/media/inbound.js')
+const { buildName, createInboundMedia, describeAttachment, extensionForMime, sniffExtension } = await import('../src/media/inbound.js')
 
 const logger = { info() {}, warn() {}, error() {} }
 
@@ -32,8 +32,7 @@ test('a downloaded image lands in the chat folder with a sortable name', async (
   assert.deepEqual(seen, [result.files[0].path])
 })
 
-test('a file keeps the sender name, a voice note falls back to its mime', async () => {
-  const dir = path.join(home, 'inbox-b')
+test('a file keeps the sender name, a voice note falls back to its mime', async () => {  const dir = path.join(home, 'inbox-b')
   const download = async (_item, deps) => {
     const saved = await deps.saveMedia(Buffer.from('x'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'inbound', 1024, '季度报表.xlsx')
     return { decryptedFilePath: saved.path }
@@ -108,9 +107,24 @@ test('an attachment nobody can fetch is answered instead of starting a turn', as
   assert.ok(built.sent.join('\n').includes('没有能处理的内容'))
 })
 
+test('an attachment with no mime type is renamed from its bytes', async () => {
+  const dir = path.join(home, 'inbox-c')
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46])
+  const download = async (_item, deps) => {
+    const saved = await deps.saveMedia(jpeg, '', 'inbound', 1024)
+    return { decryptedPicPath: saved.path }
+  }
+  const media = createInboundMedia({ cdnBaseUrl: 'https://cdn', dirFor: () => dir, logger, download })
+  const result = await media.collect({ conversationId: 'wx-3', items: [{ kind: 'image', media: {} }] })
+
+  assert.match(path.basename(result.files[0].path), /\.jpg$/, 'a JPEG has to end in .jpg, not .bin')
+  assert.equal(sniffExtension(jpeg), 'jpg')
+  assert.equal(sniffExtension(Buffer.from('%PDF-1.7')), 'pdf')
+  assert.equal(sniffExtension(Buffer.from('nope')), 'bin')
+})
+
 /** @param {Record<string, any>} [overrides] */
-function makeRuntime(overrides = {}) {
-  const runtime = new Runtime({ ctx: { logger, get: () => undefined }, config: Config(overrides), logger })
+function makeRuntime(overrides = {}) {  const runtime = new Runtime({ ctx: { logger, get: () => undefined }, config: Config(overrides), logger })
   const sent = []
   const submitted = []
   runtime.client = {

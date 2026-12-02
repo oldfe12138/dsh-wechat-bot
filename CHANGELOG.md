@@ -5,7 +5,12 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
-## [0.6.2] — unreleased
+## [0.7.0] — unreleased
+
+### Added
+
+- A `wechat_send_file` tool, so "send me that file" works from the chat. Before this the plugin only had `/send <path>` and the long-code-block-to-file shortcut, which meant the model could say "here you go" without anything to send it with. The tool takes `path` (relative paths resolve against the session workspace) and an optional `caption`; it refuses sessions that did not start in WeChat instead of guessing a chat.
+- Inbound attachments without a mime type are renamed from their magic bytes, so a photo no longer lands as `.bin` where nothing recognises it.
 
 ### Fixed
 

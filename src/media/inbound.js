@@ -48,11 +48,32 @@ export function extensionForMime(mime) {
 }
 
 /**
+ * Read the file signature, because WeChat sometimes sends no mime type at all.
+ *
+ * Without this an inbound photo lands as `.bin`, and anything that dispatches on
+ * the extension — the model's `read` tool included — treats it as an unknown blob.
+ * @param {Buffer} buffer
+ * @returns {string} an extension, or 'bin'
+ */
+export function sniffExtension(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return 'bin'
+  const head = buffer.subarray(0, 12)
+  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'jpg'
+  if (head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) return 'png'
+  if (head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46) return 'gif'
+  if (head.subarray(0, 4).toString('latin1') === 'RIFF' && head.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp'
+  if (head.subarray(0, 4).toString('latin1') === '%PDF') return 'pdf'
+  if (head.subarray(4, 8).toString('latin1') === 'ftyp') return 'mp4'
+  if (head[0] === 0x42 && head[1] === 0x4d) return 'bmp'
+  if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return 'webm'
+  return 'bin'
+}
+
+/**
  * Keep a filename usable on Windows and readable on a phone.
  * @param {string} name
  */
-function safeBaseName(name) {
-  const base = path.basename(String(name ?? '')).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim()
+function safeBaseName(name) {  const base = path.basename(String(name ?? '')).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim()
   return base === '' ? '' : base
 }
 
@@ -109,9 +130,18 @@ export function createInboundMedia({ cdnBaseUrl, dirFor, logger, download = down
           if (buffer.length > (limit ?? maxBytes)) {
             throw new Error(`attachment is ${buffer.length} bytes, over the ${limit ?? maxBytes} byte ceiling`)
           }
-          const name = buildName(mime, originalName)
-          const target = path.join(dir, name)
+          let name = buildName(mime, originalName)
+          let target = path.join(dir, name)
           await fs.writeFile(target, buffer, { mode: 0o600 })
+          // A missing mime type used to leave photos as `.bin`, which nothing
+          // recognises downstream. The bytes themselves never lie.
+          if (name.endsWith('.bin')) {
+            const sniffed = sniffExtension(buffer)
+            if (sniffed !== 'bin') {
+              const renamed = path.join(dir, `${name.slice(0, -'.bin'.length)}.${sniffed}`)
+              if (await fs.rename(target, renamed).then(() => true, () => false)) target = renamed
+            }
+          }
           written = target
           return { path: target }
         },

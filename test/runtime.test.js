@@ -51,12 +51,14 @@ function fakeContext() {
   const lines = []
   const listeners = []
   const commands = []
+  const tools = []
   const record = (level) => (message) => lines.push(`${level}:${message}`)
   return {
     lines,
     disposers,
     listeners,
     commands,
+    tools,
     ctx: {
       logger: { info: record('info'), warn: record('warn'), error: record('error') },
       /**
@@ -64,14 +66,28 @@ function fakeContext() {
        * @param {string} name
        */
       get(name) {
-        if (name !== 'commands') return undefined
-        return {
-          /** @param {any} definition */
-          register(definition) {
-            commands.push(definition)
-            return () => {}
-          },
+        if (name === 'commands') {
+          return {
+            /** @param {any} definition */
+            register(definition) {
+              commands.push(definition)
+              return () => {}
+            },
+          }
         }
+        if (name === 'tools') {
+          return {
+            /** @param {any} definition */
+            register(definition) {
+              tools.push(definition)
+              return () => {
+                const index = tools.indexOf(definition)
+                if (index >= 0) tools.splice(index, 1)
+              }
+            },
+          }
+        }
+        return undefined
       },
       /** @param {() => (() => void) | void} factory */
       effect(factory) {
@@ -238,4 +254,20 @@ test('pairing is exposed as a host command with a readable failure', async () =>
   assert.match(ok.text, /qr-1\.png/)
   assert.match(ok.text, /8 分钟内有效/)
   await runtime.stop()
+})
+
+// Without this tool the only way to hand a file over is `/send <path>`, which needs
+// somebody to type it — so a chat like "把报告发我" ended in prose.
+test('the file tool is registered before pairing and removed on stop', async () => {
+  const { ctx, tools, lines } = fakeContext()
+  const runtime = apply(ctx, Config({}))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+
+  assert.equal(tools.length, 1, 'exactly one tool, registered even with no account')
+  assert.equal(tools[0].name, 'wechat_send_file')
+  assert.deepEqual(tools[0].parameters.required, ['path'])
+  assert.ok(lines.some((line) => line.includes('registered the wechat_send_file tool')))
+
+  await runtime.stop()
+  assert.equal(tools.length, 0, 'the disposer has to unregister the tool on unload')
 })

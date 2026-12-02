@@ -117,6 +117,8 @@ Write while a turn is running and the plugin answers with where that turn is (`�
 
 Code that does not belong on a phone becomes a file: a fenced block over `codeFileMinChars` is written to `<workspace>/.wechat-outbox/` and uploaded, and the chat keeps a `📎 代码已转成文件：…` line in its place. `/send report.md` pushes any local file (relative paths resolve against the chat's workspace, 25 MiB ceiling); ask the agent for a path and then send it back, rather than pasting a table into the chat.
 
+The agent can also do it by itself: `wechat_send_file` takes a `path` (and an optional `caption`), so 「把 report.md 发给我」 uploads the file instead of describing it. It only works for a session that started in WeChat — another conversation gets an error rather than guessing which chat to push to — and it respects the same 25 MiB ceiling and send pacing as `/send`.
+
 The other direction works too: send an image, a file, a voice note or a video and it is decrypted into `<workspace>/.wechat-inbox/` with a sortable name, then handed to the agent as an absolute path (`[对方发来一个图片，已保存到 …，需要时用 read 打开]`) next to whatever you typed. A download that fails becomes a sentence in the conversation, not a silent drop. Voice needs `silk-wasm` in the profile to become a `.wav`; without it the raw `.silk` is kept and the reply says so.
 
 `/ws` is how you point one chat at one project: with no argument it lists the workspaces
