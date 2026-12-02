@@ -8,3 +8,4 @@ node_modules/
 .asar-out/
 *.tgz
 .npm-cache/
+.tmp-docs/
