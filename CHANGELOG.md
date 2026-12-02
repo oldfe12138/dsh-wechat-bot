@@ -5,6 +5,12 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.6.2] — unreleased
+
+### Fixed
+
+- Pairing from the settings tab never stored the credential. `saveAccount(accountId, update)` takes two arguments, but the pairing flow handed over one account object, so every successful scan ended at `Cannot read properties of undefined (reading 'token')` — the phone said connected, the desktop said nothing. The default `onPaired` now adapts the object, and `test/pairing-default.test.js` keeps the real writer in the loop.
+
 ## [0.6.1] — unreleased
 
 ### Added

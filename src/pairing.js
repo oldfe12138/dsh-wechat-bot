@@ -24,7 +24,7 @@ export const QR_TTL_MS = 8 * 60_000
  * @param {{info?: Function, warn?: Function, error?: Function}} options.logger
  * @param {string} [options.dir]
  */
-export function createPairing({ startLogin = startWeixinLoginWithQr, waitLogin = waitForWeixinLogin, writeQr = writeQrPng, onPaired = saveAccount, logger, dir = PAIRING_DIR } = {}) {
+export function createPairing({ startLogin = startWeixinLoginWithQr, waitLogin = waitForWeixinLogin, writeQr = writeQrPng, onPaired = storeAccount, logger, dir = PAIRING_DIR } = {}) {
   /** @type {Promise<{accountId: string}> | null} */
   let running = null
   let startedAt = 0
@@ -99,6 +99,22 @@ export function createPairing({ startLogin = startWeixinLoginWithQr, waitLogin =
       return Math.max(0, QR_TTL_MS - (Date.now() - startedAt))
     },
   }
+}
+
+/**
+ * Default `onPaired`: persist the fresh credential.
+ *
+ * `saveAccount` takes `(accountId, update)`, while pairing hands over one object —
+ * adapting here keeps the storage API unchanged and stops a successful scan from
+ * dying on `update.token` of `undefined`.
+ * @param {{accountId: string, token: string, baseUrl?: string, userId?: string}} account
+ */
+async function storeAccount(account) {
+  await saveAccount(account.accountId, {
+    token: account.token,
+    baseUrl: account.baseUrl,
+    userId: account.userId,
+  })
 }
 
 /** `2026-11-29-2320` — second resolution is plenty, and it keeps old QRs apart. */
