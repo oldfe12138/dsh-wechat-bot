@@ -86,11 +86,17 @@ function describeTool({ conversationOf, send, sessionIdOf }) {
       },
     },
     output: {
+      // `defineTool` compiles this as a *value* schema: it needs a root `type`
+      // and it rejects `required` (the value DSL has no per-field requiredness).
       schema: {
-        sent: { type: 'boolean', required: true },
-        path: { type: 'string', required: true },
-        name: { type: 'string', required: true },
-        bytes: { type: 'integer', required: true },
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          sent: { type: 'boolean' },
+          path: { type: 'string' },
+          name: { type: 'string' },
+          bytes: { type: 'integer' },
+        },
       },
       render: (_args, value) => [{ type: 'text', text: `Sent ${value.name} (${value.bytes} bytes) to WeChat` }],
     },
@@ -122,10 +128,18 @@ export async function registerWeChatTools({ tools, sessionIdOf, conversationOf, 
           name: spec.name,
           description: spec.description,
           parameters: toJsonSchema(spec.parameters),
-          output: { schema: toJsonSchema(spec.output.schema), render: spec.output.render },
+          output: { schema: spec.output.schema, render: spec.output.render },
           execute: spec.execute,
         }
-  const dispose = tools.register(tool)
+  let dispose
+  try {
+    dispose = tools.register(tool)
+  } catch (error) {
+    // A registry that rejects our schema must not take the whole plugin down:
+    // pairing, chat and /send keep working without the tool.
+    logger?.warn?.(`could not register the ${SEND_FILE_TOOL} tool: ${String(error?.message ?? error)}`)
+    return null
+  }
   logger?.info?.(`registered the ${SEND_FILE_TOOL} tool`)
   return typeof dispose === 'function' ? dispose : () => {}
 }

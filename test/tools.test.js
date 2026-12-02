@@ -51,7 +51,7 @@ test('one tool is registered with a required path and an optional caption', asyn
   assert.deepEqual(tool.parameters.required, ['path'])
   assert.equal(tool.parameters.properties.path.type, 'string')
   assert.equal(tool.parameters.properties.caption.type, 'string')
-  assert.deepEqual(tool.output.schema.required, ['sent', 'path', 'name', 'bytes'])
+  assert.deepEqual(tool.output.schema.required, undefined, 'the value DSL rejects required')
   dispose()
   assert.equal(tools.registered.length, 0)
 })
@@ -113,4 +113,64 @@ test('the session id is read from whichever shape the host passes', () => {
   assert.equal(sessionIdOf({ agent: { id: 'c' } }), 'c')
   assert.equal(sessionIdOf({ sessionId: 'd' }), 'd')
   assert.equal(sessionIdOf({}), undefined)
+})
+
+// The host's `defineTool` compiles `output.schema` as one *value* schema, so a
+// bare property map dies at registration with
+// `JsonSchemaError: unsupported JSON schema: schema.type must be string/…`.
+// This stub is the same contract, small enough to read.
+function hostDefineTool(spec) {
+  const output = spec.output?.schema
+  if (output === undefined || output === null || typeof output.type !== 'string') {
+    const error = new Error('unsupported JSON schema: schema.type must be string/number/integer/boolean/null/array/object/json, or use oneOf')
+    error.name = 'JsonSchemaError'
+    throw error
+  }
+  for (const [key, value] of Object.entries(output.properties ?? {})) {
+    if (typeof value.type !== 'string') throw new Error(`unsupported JSON schema: schema.${key}.type must be a string`)
+  }
+  const required = spec.parameters.path?.required === true ? ['path'] : []
+  return {
+    name: spec.name,
+    description: spec.description,
+    parameters: { type: 'object', properties: spec.parameters, required },
+    output: { schema: output, render: spec.output.render },
+    execute: spec.execute,
+  }
+}
+
+test('the definition survives a host that compiles the output schema as a value schema', async () => {
+  const tools = fakeTools()
+  const dispose = await registerWeChatTools({
+    tools,
+    sessionIdOf,
+    conversationOf: () => 'wx-1',
+    send: async () => ({ path: 'C:\\work\\a.md', name: 'a.md', bytes: 1 }),
+    defineTool: hostDefineTool,
+    logger: { info: () => {}, warn: () => {} },
+  })
+  assert.equal(typeof dispose, 'function')
+  const tool = tools.registered[0]
+  assert.equal(tool.output.schema.type, 'object')
+  assert.deepEqual(Object.keys(tool.output.schema.properties), ['sent', 'path', 'name', 'bytes'])
+  assert.deepEqual(tool.output.schema.required, undefined, 'the value DSL rejects required')
+})
+
+test('a registry that refuses the schema costs the tool, not the plugin', async () => {
+  const warnings = []
+  const tools = {
+    register() {
+      throw new Error('unsupported JSON schema: schema.type must be …')
+    },
+  }
+  const dispose = await registerWeChatTools({
+    tools,
+    sessionIdOf,
+    conversationOf: () => 'wx-1',
+    send: async () => ({ path: '', name: '', bytes: 0 }),
+    defineTool: null,
+    logger: { info: () => {}, warn: (message) => warnings.push(message) },
+  })
+  assert.equal(dispose, null)
+  assert.match(warnings.join('\n'), /could not register the wechat_send_file tool/)
 })

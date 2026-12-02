@@ -5,6 +5,12 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.7.1] — unreleased
+
+### Fixed
+
+- `wechat_send_file` never reached the registry. `defineTool` compiles `output.schema` through the host's *value* schema DSL, which requires a root `type`, forbids `required`, and demands an explicit `additionalProperties`; the bare property map this plugin passed died at `JsonSchemaError: unsupported JSON schema: schema.type must be string/number/integer/boolean/null/array/object/json, or use oneOf`, and the plugin only logged a warning and carried on without the tool — which is why 「把文件发我」still ended in prose. The output schema is now `{ type: "object", additionalProperties: false, properties: { … } }`, a refused registration no longer costs anything else, and `test/tools.test.js` runs the definition through a stub that enforces the same contract. Verified on a real host: the journal says `registered the wechat_send_file tool` instead of a warning.
+
 ## [0.7.0] — unreleased
 
 ### Added
