@@ -63,9 +63,9 @@ Either way the loader only applies the patch because of the bundle row:
 `dependencies` alone mounts nothing.
 
 `/wechat-pair` and the settings tab exist because a plugin installed from the
-market may never see a terminal: the QR is written to a PNG (8 minutes of
-validity), and when the scan lands the transport restarts on the new account by
-itself.
+market may never see a terminal: the QR is written to a PNG (one code is good for
+about 90 seconds; the page replaces an unscanned one by itself, up to six rounds),
+and when the scan lands the transport restarts on the new account by itself.
 
 After pairing, message the bot from WeChat once. The account that scanned the QR is written into `allowedSenders` as the only owner, so the first message already works; `/config allowedSenders <id>` replaces that owner, and an empty list denies everyone.
 

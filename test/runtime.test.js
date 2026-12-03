@@ -248,11 +248,12 @@ test('pairing is exposed as a host command with a readable failure', async () =>
   assert.equal(failed.kind, 'error')
   assert.match(failed.text, /微信没有返回二维码/)
 
-  runtime.pairWithWeChat = async () => ({ pngPath: 'C:\\state\\pairing\\qr-1.png', minutes: 8 })
+  runtime.pairWithWeChat = async () => ({ pngPath: 'C:\\state\\pairing\\qr-1.png', qrcodeUrl: 'https://x', seconds: 90, expiresInMs: 90000 })
   const ok = await pair.handler({ agent: null, rawInput: '' })
   assert.equal(ok.kind, 'success')
   assert.match(ok.text, /qr-1\.png/)
-  assert.match(ok.text, /8 分钟内有效/)
+  assert.match(ok.text, /90 秒/)
+  assert.match(ok.text, /自动换一张/)
   await runtime.stop()
 })
 

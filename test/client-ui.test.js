@@ -146,9 +146,12 @@ test('opening the tab asks for a QR by itself, and renews an expired one', () =>
   // being hammered while a code is still pending.
   const effect = source.slice(source.indexOf('const autoAt = React.useRef(0)'))
   assert.ok(effect.includes('api("/dsh-wechat/pair", {})'), 'the page must pair on open')
-  assert.ok(effect.includes('pairing.inFlight === true'), 'never start a second code over a waiting one')
+  // The renewal keys off the countdown, not `inFlight`: the host keeps one pairing alive
+  // across rotations, so a code that ran out is exactly the case that needs a new one.
+  assert.ok(effect.includes('Number(pairing.expiresInMs) > 0'), 'a usable code is left alone')
   assert.ok(effect.includes('status.account !== null'), 'stop pairing once an account is bound')
-  assert.ok(effect.includes('< 8000'), 'a failed attempt must not loop')
+  assert.ok(effect.includes('< 5000'), 'a failed attempt must not loop')
+  assert.ok(source.includes('{ rotate: true }'), 'the button asks for a replacement')
   // The image is keyed by the served file, so a 2s poll does not reload (and flicker) the
   // same PNG; a new code changes qrPath and the image refreshes with it.
   assert.ok(source.includes('useQrImage(pairing.inFlight ? pairing.qrPath : null)'))

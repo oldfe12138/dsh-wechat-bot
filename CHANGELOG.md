@@ -5,6 +5,12 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.7.3] — unreleased
+
+### Fixed
+
+- The QR countdown was wrong and the button could not replace the code. A code lives about 90 seconds at WeChat, but the plugin advertised `QR_TTL_MS = 8 * 60_000` and only rendered the first PNG — so the page showed a picture WeChat had already refused while claiming seven minutes left, and `POST /dsh-wechat/pair` answered 「已经有一个二维码在等扫码了」 to anybody who pressed the button. `src/pairing.js` now runs the rounds itself: a fresh code per round (`startLogin({ force: true })`), 90 seconds each, up to `MAX_QR_ROUNDS = 6` inside a ten-minute budget, each round writing its own PNG so the image and the countdown change together. `begin()` returns the code already on screen instead of throwing, `begin({ rotate: true })` replaces it, and the settings page asks for a replacement only when the countdown reaches zero (or when the button is pressed), so the two-second poll cannot churn codes.
+
 ## [0.7.2] — unreleased
 
 ### Added

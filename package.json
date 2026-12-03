@@ -1,6 +1,6 @@
 {
   "name": "dsh-wechat-remote",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Drive a DeepSeek Harness agent from personal WeChat over the iLink Bot API: QR pairing from inside DSH, two-way chat, session and workspace switching, and approvals answered on the phone. · 用微信遥控 DSH 干活：扫码绑定、双向对话、切会话/工作区、手机审批。",
   "type": "module",
   "license": "MIT",

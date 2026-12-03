@@ -40,7 +40,7 @@ import { chunkText, balanceFence } from './bridge/chunker.js'
 import { toPlainText } from './bridge/markdown.js'
 import { formatBytes, MAX_OUTBOUND_FILE_BYTES, planCodeFiles, resolveSendPath, timestamp } from './bridge/outbox.js'
 import { createInboundMedia, describeAttachment } from './media/inbound.js'
-import { createPairing, QR_TTL_MS } from './pairing.js'
+import { createPairing, MAX_QR_ROUNDS, QR_TTL_MS } from './pairing.js'
 import { registerWeChatTools, sessionIdOf } from './tools.js'
 import { registerWebRoutes } from './web/routes.js'
 import { CDN_BASE_URL } from '../vendor/openclaw-weixin/auth/accounts.js'
@@ -381,10 +381,10 @@ export class Runtime {
           input: { hint: '回车即可生成二维码' },
           handler: async () => {
             try {
-              const { pngPath, minutes } = await this.pairWithWeChat()
+              const { pngPath, seconds } = await this.pairWithWeChat()
               return {
                 kind: 'success',
-                text: `二维码已生成：${pngPath}\n用手机微信「扫一扫」这张图（${minutes} 分钟内有效，过期再发一次 /wechat-pair）。绑定成功后这里会自动开始收发，不用重启 DSH。`,
+                text: `二维码已生成：${pngPath}\n用手机微信「扫一扫」这张图（每张约 ${seconds} 秒，过期会自动换一张，最多换 ${MAX_QR_ROUNDS} 张）。绑定成功后这里会自动开始收发，不用重启 DSH。`,
               }
             } catch (error) {
               return { kind: 'error', text: `配对没成功：${String(error?.message ?? error)}` }
@@ -423,12 +423,18 @@ export class Runtime {
 
   /**
    * Ask WeChat for a QR and wait for the scan in the background.
-   * @returns {Promise<{pngPath: string, qrcodeUrl: string, minutes: number}>}
+   *
+   * The pairing object rotates an unscanned code on its own, so this only has to hand back
+   * the code that is on screen right now and restart the transport when a scan lands.
+   *
+   * @param {{rotate?: boolean}} [options]
+   * @returns {Promise<{pngPath: string, qrcodeUrl: string, seconds: number, expiresInMs: number}>}
    */
-  async pairWithWeChat() {
+  async pairWithWeChat({ rotate = false } = {}) {
     this.pairing ??= createPairing({ logger: this.logger })
-    const { pngPath, qrcodeUrl, accountIdPromise } = await this.pairing.begin()
-    const minutes = Math.round(QR_TTL_MS / 60_000)
+    const { pngPath, qrcodeUrl, accountIdPromise } = await this.pairing.begin({ rotate })
+    const expiresInMs = this.pairing.expiresInMs
+    const seconds = Math.round(QR_TTL_MS / 1000)
     // Restart on the new account once the scan lands. `stop()` then `start()` re-reads the
     // account list, rebuilds the transport and registers the listeners again.
     void accountIdPromise
@@ -449,7 +455,7 @@ export class Runtime {
         await this.start()
       })
       .catch((error) => this.logger.warn?.(`pairing was not completed: ${String(error?.message ?? error)}`))
-    return { pngPath, qrcodeUrl, minutes }
+    return { pngPath, qrcodeUrl, seconds, expiresInMs }
   }
 
   /**
@@ -506,6 +512,7 @@ export class Runtime {
         inFlight: this.pairing?.inFlight === true,
         qrPath: this.webQrPath(),
         expiresInMs: this.pairing?.expiresInMs ?? 0,
+        ageMs: this.pairing?.ageMs ?? 0,
       },
     }
   }
@@ -516,12 +523,17 @@ export class Runtime {
   }
 
   /**
-   * Start a pairing from the settings page.
+   * Start (or refresh) a pairing from the settings page.
+   *
+   * `rotate` replaces the code on screen; without it a still-usable code is returned as is,
+   * because the tab asks for one every time it opens.
+   *
+   * @param {{rotate?: boolean}} [options]
    * @returns {Promise<{pngPath: string, expiresInMs: number}>}
    */
-  async webPair() {
-    const { pngPath } = await this.pairWithWeChat()
-    return { pngPath, expiresInMs: QR_TTL_MS }
+  async webPair({ rotate = false } = {}) {
+    const { pngPath, expiresInMs } = await this.pairWithWeChat({ rotate })
+    return { pngPath, expiresInMs }
   }
 
   /**

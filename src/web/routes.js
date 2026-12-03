@@ -65,7 +65,10 @@ export function registerWebRoutes({ webServer, runtime, logger }) {
       return
     }
     try {
-      const started = await runtime.webPair()
+      // `{"rotate": true}` asks for a fresh code even when the current one still works —
+      // that is what the button on the page sends. A plain body keeps the code on screen.
+      const body = await readJson(req)
+      const started = await runtime.webPair({ rotate: body?.rotate === true })
       sendJson(res, 200, { ok: true, pngPath: started.pngPath, expiresInMs: started.expiresInMs })
     } catch (error) {
       sendJson(res, 409, { ok: false, error: messageOf(error) })
@@ -123,8 +126,7 @@ function guard(handler, logger) {
 }
 
 /** @param {any} res @param {number} status @param {unknown} payload */
-function sendJson(res, status, payload) {
-  const body = Buffer.from(JSON.stringify(payload), 'utf8')
+function sendJson(res, status, payload) {  const body = Buffer.from(JSON.stringify(payload), 'utf8')
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': String(body.length),
@@ -136,6 +138,39 @@ function sendJson(res, status, payload) {
 /** @param {unknown} error */
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** The only write body this plugin accepts is `{rotate?: boolean}`, so keep it tiny. */
+const MAX_BODY_BYTES = 4 * 1024
+
+/**
+ * Read a small JSON body, tolerating an empty one.
+ *
+ * A `POST` from the page always sends `{}` or `{"rotate":true}`; an empty body is treated
+ * as `{}` because a caller that just wants a QR should not have to invent a payload.
+ *
+ * @param {any} req
+ * @returns {Promise<any>}
+ */
+async function readJson(req) {
+  if (req?.body !== undefined) return req.body
+  // A plain object stands in for the request in tests, and a caller that only wants a code
+  // has nothing to send — both mean "no options".
+  if (typeof req?.[Symbol.asyncIterator] !== 'function') return {}
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > MAX_BODY_BYTES) throw new Error('请求体太大')
+    chunks.push(chunk)
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim()
+  if (raw === '') return {}
+  try {
+    return JSON.parse(raw)
+  } catch {
+    throw new Error('请求体不是合法的 JSON')
+  }
 }
 
 /** Absolute path of the state directory, exported for tests that assert on it. */

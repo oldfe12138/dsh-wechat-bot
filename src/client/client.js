@@ -150,7 +150,7 @@ window.__ModuleLoader__.load({
 								t("二维码正在生成…", "Rendering the code…")),
 						h("div", { style: { display: "flex", flexDirection: "column", gap: 8, maxWidth: 320 } },
 							h("div", { style: styles.label }, t("用手机微信「扫一扫」这张二维码。", "Scan this code with WeChat.")),
-							h("div", { style: styles.sub }, t("剩余有效期 ", "valid for "), formatMs(pairing.expiresInMs)),
+							h("div", { style: styles.sub }, t("这一张还能用 ", "this code is good for "), formatMs(pairing.expiresInMs), t("，过期会自动换一张。", "; a new one replaces it automatically.")),
 							h("div", { style: styles.hint }, pairing.qrPath)))
 					: null,
 				account && account.needsRelogin
@@ -204,12 +204,15 @@ window.__ModuleLoader__.load({
 				return () => clearInterval(timer);
 			}, [refresh]);
 
+			// The button always replaces the code: pressing it means "give me a new one",
+			// and the host used to answer that with "there is already a code" — an answer
+			// only the code author could act on.
 			const pair = async () => {
 				setBusy(true);
 				setError("");
 				try {
-					await api("/dsh-wechat/pair", {});
-					setNotice(t("二维码已生成，用它扫码就行。", "QR generated — scan it with WeChat."));
+					await api("/dsh-wechat/pair", { rotate: true });
+					setNotice(t("已换上一张新的二维码，用它扫码就行。", "A new code is on screen — scan it with WeChat."));
 					await refresh();
 				} catch (failure) {
 					setError(String(failure && failure.message ? failure.message : failure));
@@ -218,17 +221,19 @@ window.__ModuleLoader__.load({
 				}
 			};
 
-			// Opening the tab should be enough: generate a code on mount and renew it
-			// when it expires, so nobody has to press a button or race an 8 minute TTL.
-			// Throttled, and never while a code is already waiting for a scan.
+			// Opening the tab should be enough: put a code on screen on mount, and renew it
+			// once the one on screen runs out. The renewal keys off `expiresInMs`, not
+			// `inFlight`: the host keeps a pairing alive across rotations, so `inFlight`
+			// stays true exactly when a stale code does need replacing.
 			const autoAt = React.useRef(0);
 			React.useEffect(() => {
 				if (status === null) return;
 				if (status.account !== null && status.account !== undefined) return;
 				const pairing = status.pairing || {};
-				if (pairing.inFlight === true) return;
+				const usable = pairing.inFlight === true && Number(pairing.expiresInMs) > 0;
+				if (usable) return;
 				const now = Date.now();
-				if (now - autoAt.current < 8000) return;
+				if (now - autoAt.current < 5000) return;
 				autoAt.current = now;
 				api("/dsh-wechat/pair", {})
 					.then(() => {

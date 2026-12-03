@@ -82,15 +82,16 @@ test('the status route answers the settings page and refuses strangers', async (
   assert.equal(webServer.routes.size, 0, 'the disposer removes every route, so a reload cannot collide')
 })
 
-test('pairing reports the PNG or the reason it did not start', async () => {
+test('pairing reports the PNG, rotates on request, and explains a failed start', async () => {
   const webServer = fakeWebServer()
-  let calls = 0
+  const asked = []
+  let fail = false
   const runtime = {
     webQrPath: () => null,
-    async webPair() {
-      calls += 1
-      if (calls === 1) return { pngPath: 'C:\\tmp\\qr.png', expiresInMs: 480000 }
-      throw new Error('已经有一个二维码在等扫码了')
+    async webPair(options = {}) {
+      asked.push(options)
+      if (fail) throw new Error('微信没有返回二维码，稍后再试。')
+      return { pngPath: `C:\\tmp\\qr-${asked.length}.png`, expiresInMs: 90000 }
     },
   }
   registerWebRoutes({ webServer, runtime, logger: {} })
@@ -100,13 +101,23 @@ test('pairing reports the PNG or the reason it did not start', async () => {
   route.handler(request('POST'), first)
   await tick()
   assert.equal(first.state.status, 200)
-  assert.equal(first.json().pngPath, 'C:\\tmp\\qr.png')
+  assert.equal(first.json().pngPath, 'C:\\tmp\\qr-1.png')
+  assert.deepEqual(asked[0], { rotate: false }, 'a plain POST keeps the code on screen')
 
-  const second = fakeResponse()
-  route.handler(request('POST'), second)
+  // The button on the page asks for a replacement, and that request has to reach the
+  // runtime — refusing it was the bug this route change fixes.
+  const rotated = fakeResponse()
+  route.handler(request('POST', { body: { rotate: true } }), rotated)
   await tick()
-  assert.equal(second.state.status, 409)
-  assert.match(second.json().error, /二维码/)
+  assert.equal(rotated.state.status, 200)
+  assert.deepEqual(asked[1], { rotate: true })
+
+  fail = true
+  const failed = fakeResponse()
+  route.handler(request('POST', { body: {} }), failed)
+  await tick()
+  assert.equal(failed.state.status, 409)
+  assert.match(failed.json().error, /二维码/)
 
   const wrongMethod = fakeResponse()
   route.handler(request('GET'), wrongMethod)
