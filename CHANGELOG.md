@@ -5,6 +5,13 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.7.2] — unreleased
+
+### Added
+
+- `--copy` installs without ever calling pnpm, and `--strict` turns a failed real install into a hard exit instead of a fallback.
+- When pnpm dies (on Node 24 it can: `Zlib.processCallback` + `RangeError: Failed to allocate memory` / `ERR_MEMORY_ALLOCATION_FAILED`), `--tarball` now falls back to a copy install, prints why, and drops the `file:` dependency it just pinned — leaving that entry behind would make DSH re-run the same crashing command on every start. `docs/16` has the four options in order of preference.
+
 ## [0.7.1] — unreleased
 
 ### Fixed

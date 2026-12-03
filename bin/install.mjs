@@ -56,6 +56,8 @@ function flag(name) {
 const uninstall = argv.includes('--uninstall')
 const purge = argv.includes('--purge')
 const help = argv.includes('--help') || argv.includes('-h')
+const forceCopy = argv.includes('--copy')
+const strict = argv.includes('--strict')
 const tarball = flag('tarball')
 const sourceRoot = path.resolve(import.meta.dirname, '..')
 const profileName = flag('profile') ?? process.env.DSH_PROFILE ?? 'desktop'
@@ -72,6 +74,8 @@ if (help) {
       `  --profile <name>    要装进哪个 profile（默认 $DSH_PROFILE 或 desktop）\n` +
       `  --tarball <file>    真实安装：写进 profile 的 dependencies 并用 DSH 自带的 pnpm 安装\n` +
       `                      （插件清单可见；不加这个参数就是复制模式，能跑但清单里显示未安装）\n` +
+      `  --copy              强制复制模式：完全不调用 pnpm（pnpm 崩了就加这个）\n` +
+      `  --strict            真实安装失败时直接退出，不回退到复制模式\n` +
       `  --uninstall         移除插件（依赖项、bundle 行、node_modules 副本）\n` +
       `  --purge             卸载时把状态目录改名备份（要从零验证配对就带上）\n` +
       `  --help              显示这一段\n`,
@@ -155,68 +159,74 @@ if (uninstall) {
 
 // -------------------------------------------------------------------- install --
 
-if (tarball) {
-  const spec = path.resolve(tarball)
-  if (!fs.existsSync(spec)) fail(`tarball not found: ${spec}`)
+// Runtime files the host reads. `vendor` is not optional: src/transport imports the
+// vendored iLink protocol layer at runtime, and a copy without it fails to import
+// inside the host with ERR_MODULE_NOT_FOUND (found the hard way while smoke-testing).
+const COPY_ENTRIES = [
+  'src',
+  'vendor',
+  'bin',
+  'cordis.patch.yml',
+  'package.json',
+  'README.md',
+  'CHANGELOG.md',
+  'THIRD-PARTY-NOTICES.md',
+  'LICENSE',
+]
+/** How the files got here; printed at the end so the message matches what happened. */
+let installMode = 'copy'
+const IGNORE = new Set(['node_modules', '.git', 'test', 'docs', '.refs'])
+// Dependencies the profile's own graph does not contain. They go into the package's
+// *own* node_modules so Node's resolution finds them from src/*.js.
+const RUNTIME_DEPS = ['qrcode', 'qrcode-terminal']
 
-  // Real install: the profile depends on the tarball, pnpm does the rest.
-  const pkg = readProfile()
-  pkg.dependencies = pkg.dependencies ?? {}
-  pkg.dependencies[PKG_NAME] = `file:${spec}`
-  writeProfile(pkg)
-  log(`pinned ${PKG_NAME} → file:${spec}`)
-
-  const pnpm = findPnpm()
-  if (!pnpm) {
-    fail(
-      'could not find the pnpm that ships with DSH. Run this from a machine with the DSH app installed, ' +
-        'or set DSH_PNPM=<path to pnpm.mjs> and DSH_NODE=<path to the Node/App executable>.',
-    )
+/** @param {string} from @param {string} to */
+function copyTree(from, to) {
+  fs.mkdirSync(to, { recursive: true })
+  for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+    if (IGNORE.has(entry.name)) continue
+    const src = path.join(from, entry.name)
+    const dst = path.join(to, entry.name)
+    if (entry.isDirectory()) copyTree(src, dst)
+    else fs.copyFileSync(src, dst)
   }
-  const result = spawnSync(pnpm.exe, [...pnpm.args, 'install'], { cwd: profileDir, stdio: 'inherit' })
-  if (result.error) fail(`pnpm failed to start: ${result.error.message}`)
-  if (result.status !== 0) fail(`pnpm install exited with ${result.status}`)
+}
 
-  // pnpm owns `node_modules/dsh-wechat-remote` from here on: for a `file:` spec it
-  // materialises a real directory (not a link), so touching that path after the
-  // install deletes the package that was just installed.
-  if (!fs.existsSync(targetDir)) {
-    fail(`pnpm reported success but ${targetDir} does not exist; check the pnpm log above`)
-  }
-  log(`installed by pnpm → ${targetDir}`)
-} else {
-  // 1. Copy the files the host reads. Everything, not a filtered list: a missing
-  //    `cordis.patch.yml` fails silently (the bundle simply never mounts), and a
-  //    missing `src/client/client.js` breaks the settings card while the backend
-  //    keeps working — both are much harder to diagnose than a big copy.
-  // `vendor` is not optional: src/transport imports the vendored iLink protocol
-  // layer at runtime, and a copy without it fails to import inside the host with
-  // ERR_MODULE_NOT_FOUND (found the hard way while smoke-testing a real profile).
-  const COPY_ENTRIES = [
-    'src',
-    'vendor',
-    'bin',
-    'cordis.patch.yml',
-    'package.json',
-    'README.md',
-    'CHANGELOG.md',
-    'THIRD-PARTY-NOTICES.md',
-    'LICENSE',
-  ]
-  const IGNORE = new Set(['node_modules', '.git', 'test', 'docs', '.refs'])
-
-  /** @param {string} from @param {string} to */
-  function copyTree(from, to) {
-    fs.mkdirSync(to, { recursive: true })
-    for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
-      if (IGNORE.has(entry.name)) continue
-      const src = path.join(from, entry.name)
-      const dst = path.join(to, entry.name)
-      if (entry.isDirectory()) copyTree(src, dst)
-      else fs.copyFileSync(src, dst)
+/** @param {string[]} names */
+function installRuntimeDeps(names) {
+  const destRoot = path.join(targetDir, 'node_modules')
+  const seen = new Set()
+  const queue = [...names]
+  while (queue.length > 0) {
+    const name = queue.shift()
+    if (seen.has(name)) continue
+    seen.add(name)
+    const src = path.join(sourceRoot, 'node_modules', name)
+    if (!fs.existsSync(src)) {
+      log(`note: ${name} is not installed here; \`npm install\` in the source tree fixes that.`)
+      continue
+    }
+    const dst = path.join(destRoot, name)
+    if (!fs.existsSync(dst)) {
+      copyTree(src, dst)
+      log(`installed ${name} → ${dst}`)
+    }
+    const manifest = JSON.parse(fs.readFileSync(path.join(src, 'package.json'), 'utf8'))
+    for (const dep of Object.keys(manifest.dependencies ?? {})) {
+      if (!seen.has(dep)) queue.push(dep)
     }
   }
+}
 
+/**
+ * Copy the package (and its runtime dependencies) into the profile.
+ *
+ * This is the path that needs neither pnpm nor a working package manager. It is
+ * what `--copy` forces, and what a failed `--tarball` install falls back to: on
+ * Node 24 pnpm can die inside zlib with `ERR_MEMORY_ALLOCATION_FAILED`, and a
+ * plugin that copied its own files is still a plugin that works.
+ */
+function installByCopy() {
   // A fresh copy every time: a stale build must never shadow new source, and a
   // leftover file from an older version could hide one that was deleted upstream.
   fs.rmSync(targetDir, { recursive: true, force: true })
@@ -228,43 +238,75 @@ if (tarball) {
     else fs.copyFileSync(src, dst)
   }
   log(`copied package → ${targetDir}`)
+  installRuntimeDeps(RUNTIME_DEPS)
+}
 
-  // Runtime dependencies the profile's own graph does not contain. They live in
-  // the package's *own* node_modules so that Node's resolution finds them from
-  // src/*.js and a different copy of the same package in the profile cannot be
-  // shadowed or clobbered. Nested dependencies are followed so a deploy never
-  // depends on what the profile happens to have installed (`qrcode` needs pngjs
-  // and friends at runtime; missing them surfaced as
-  // "Cannot find package 'qrcode' imported from .../src/pairing.js").
-  const RUNTIME_DEPS = ['qrcode', 'qrcode-terminal']
+/**
+ * Drop the `file:` dependency a failed real install pinned, so the next DSH start
+ * does not re-run the same pnpm command that just crashed.
+ * @param {string} spec
+ */
+function dropPinnedDependency(spec) {
+  const pkg = readProfile()
+  if (pkg.dependencies?.[PKG_NAME] !== `file:${spec}`) return
+  delete pkg.dependencies[PKG_NAME]
+  writeProfile(pkg)
+  log(`removed the ${PKG_NAME} dependency entry again`)
+}
 
-  /** @param {string[]} names */
-  function installRuntimeDeps(names) {
-    const destRoot = path.join(targetDir, 'node_modules')
-    const seen = new Set()
-    const queue = [...names]
-    while (queue.length > 0) {
-      const name = queue.shift()
-      if (seen.has(name)) continue
-      seen.add(name)
-      const src = path.join(sourceRoot, 'node_modules', name)
-      if (!fs.existsSync(src)) {
-        log(`note: ${name} is not installed here; \`npm install\` in the source tree fixes that.`)
-        continue
-      }
-      const dst = path.join(destRoot, name)
-      if (!fs.existsSync(dst)) {
-        copyTree(src, dst)
-        log(`installed ${name} → ${dst}`)
-      }
-      const manifest = JSON.parse(fs.readFileSync(path.join(src, 'package.json'), 'utf8'))
-      for (const dep of Object.keys(manifest.dependencies ?? {})) {
-        if (!seen.has(dep)) queue.push(dep)
+if (tarball && !forceCopy) {
+  const spec = path.resolve(tarball)
+  if (!fs.existsSync(spec)) fail(`tarball not found: ${spec}`)
+  let installedBy = 'copy'
+  installMode = 'pnpm'
+
+  // Real install: the profile depends on the tarball, pnpm does the rest.
+  const pkg = readProfile()
+  pkg.dependencies = pkg.dependencies ?? {}
+  pkg.dependencies[PKG_NAME] = `file:${spec}`
+  writeProfile(pkg)
+  log(`pinned ${PKG_NAME} → file:${spec}`)
+
+  const pnpm = findPnpm()
+  let installed = false
+  if (!pnpm) {
+    log(
+      'note: could not find the pnpm that ships with DSH, so this is a copy install. ' +
+        'Set DSH_PNPM=<path to pnpm.mjs> (and DSH_NODE=<App or node.exe>) for a real install.',
+    )
+  } else {
+    const result = spawnSync(pnpm.exe, [...pnpm.args, 'install'], { cwd: profileDir, stdio: 'inherit' })
+    if (result.error) log(`note: pnpm failed to start: ${result.error.message}`)
+    // pnpm owns `node_modules/dsh-wechat-remote` from here on: for a `file:` spec it
+    // materialises a real directory (not a link), so touching that path after the
+    // install deletes the package that was just installed.
+    installed = result.status === 0 && fs.existsSync(targetDir)
+    if (result.status !== 0) {
+      log(`note: pnpm install exited with ${result.status}`)
+      if (result.status === null) {
+        log(
+          'note: that usually means Node ran out of memory while inflating a tarball ' +
+            '(ERR_MEMORY_ALLOCATION_FAILED on Node 24). It is not a problem with this package: ' +
+            'its tarball is ~150 KB.',
+        )
       }
     }
   }
-
-  installRuntimeDeps(RUNTIME_DEPS)
+  if (installed) {
+    log(`installed by pnpm → ${targetDir}`)
+    installedBy = 'pnpm'
+  } else if (strict) {
+    fail('the real install did not produce node_modules/' + PKG_NAME)
+  } else {
+    log('falling back to a copy install (the plugin will work; the plugin list will show it as not installed)')
+    dropPinnedDependency(spec)
+    installByCopy()
+    installedBy = 'copy after a failed pnpm install'
+  }
+  installMode = installedBy
+} else {
+  installByCopy()
+  installMode = forceCopy ? 'copy (--copy)' : 'copy'
 }
 
 // 2. Register the bundle so its patch layer is applied.
@@ -305,7 +347,7 @@ if (fs.existsSync(profilePatchPath)) {
 const settingsPath = path.join(stateDir, 'config.jsonc')
 
 log(
-  `\n完成（${tarball ? 'pnpm 安装，插件清单可见' : '复制安装：能挂载，但插件清单里显示为未安装'}）。接下来：\n` +
+  `\n完成（${installMode === 'pnpm' ? 'pnpm 安装，插件清单可见' : `复制安装：${installMode}；能挂载，但插件清单里显示为未安装`}）。接下来：\n` +
     `  1. 完全退出 DSH（含托盘）再启动\n` +
     `  2. 设置 → 微信：未绑定会自动出二维码；也可以跑 node ${path.join(targetDir, 'bin', 'login.mjs')}\n` +
     `\n设置与凭据在 ${stateDir}，重装不会丢。\n` +
