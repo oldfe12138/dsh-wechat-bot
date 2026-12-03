@@ -17,7 +17,7 @@ const silent = { info: () => {}, warn: () => {}, error: () => {} }
  * bridge without booting a model. Each followup appends the reply events the way the
  * agent loop would, one step per poll so the busy path is covered too.
  */
-function createFakeAgents({ reply = 'ok', fail = null, steps = 1 } = {}) {
+function createFakeAgents({ reply = 'ok', fail = null, steps = 1, title = null } = {}) {
   const sessions = new Map()
   const created = []
   const agentOptionsSeen = []
@@ -49,6 +49,11 @@ function createFakeAgents({ reply = 'ok', fail = null, steps = 1 } = {}) {
           if (fail !== null) {
             events.push({ type: 'turn/end', seq: events.length, time: 0, data: { reason: { kind: 'error', error: { message: fail } } } })
             return
+          }
+          // The host appends its title projection once a turn gives it something to
+          // name, which is the event `/list` has to pick up.
+          if (title !== null) {
+            events.push({ type: 'session/title', seq: events.length, time: 0, data: { title, messageSeqs: [], source: { kind: 'fallback' } } })
           }
           events.push({ type: 'assistant/message', seq: events.length, time: 0, data: { message: { content: [{ type: 'text', text: reply }] } } })
           events.push({ type: 'turn/end', seq: events.length, time: 0, data: { reason: { kind: 'completed' } } })
@@ -108,8 +113,45 @@ test('a message creates a session, sends its text and returns the reply', async 
   await bridge.dispose()
 })
 
-test('the second message in the same conversation reuses the live session', async () => {
+test('a finished turn records the session title for /list', async () => {
+  const agents = createFakeAgents({ title: '写个周报脚本' })
+  const bridge = new SessionBridge({ agents, config: {}, logger: silent, sleep: fastSleep, sendText: async () => {} })
+  await bridge.submit({ conversationId: 'wx-title', text: '帮我写个周报脚本' })
+  const line = linesFor('wx-title')[0]
+  assert.equal(line.title, '写个周报脚本')
+  assert.equal(line.turns, 1)
+  await bridge.dispose()
+})
+
+test('the title comes from the host service when it exposes one', async () => {
   const agents = createFakeAgents()
+  const bridge = new SessionBridge({
+    agents,
+    config: {},
+    logger: silent,
+    sleep: fastSleep,
+    sendText: async () => {},
+    sessionTitle: () => ({ get: () => ({ title: '宿主给的名字' }) }),
+  })
+  await bridge.submit({ conversationId: 'wx-title-svc', text: 'hi' })
+  assert.equal(linesFor('wx-title-svc')[0].title, '宿主给的名字')
+  await bridge.dispose()
+})
+
+test('a session that never ran a turn is not counted as a line', async () => {
+  const agents = createFakeAgents({ title: '真聊过' })
+  const bridge = new SessionBridge({ agents, config: {}, logger: silent, sleep: fastSleep, sendText: async () => {} })
+  await bridge.submit({ conversationId: 'wx-prune', text: 'hi' })
+  // Starting a new line before saying anything leaves an empty session behind: it
+  // must not appear in `/list` as if it were a conversation the user could return to.
+  await bridge.startNew('wx-prune')
+  const lines = linesFor('wx-prune')
+  assert.equal(lines.length, 1, `expected one line, got ${JSON.stringify(lines)}`)
+  assert.equal(lines[0].title, '真聊过')
+  await bridge.dispose()
+})
+
+test('the second message in the same conversation reuses the live session', async () => {  const agents = createFakeAgents()
   const bridge = new SessionBridge({
     agents,
     config: {},

@@ -19,12 +19,15 @@ import {
   adoptSession,
   clearSession,
   forgetConversation,
+  forgetLine as forgetLineState,
+  noteLine,
   rememberConversation,
   sessionFor,
   setWorkspace,
   workspaceOf,
 } from '../state/conversations.js'
 import { safeSegment } from '../state/paths.js'
+import { readSessionCache } from '../state/session-cache.js'
 
 /**
  * What a user reads when `/ws` or a log line names a workspace.
@@ -55,6 +58,7 @@ export function describeWorkspace(workspace) {
  * @property {number} [maxTurnWaitMs]
  * @property {(ms: number) => void} [onTick]
  * @property {() => ({ provider: string, model: string, reasoningEffort?: string } | undefined)} [resolveAgentOptions]
+ * @property {() => any} [sessionTitle] Host title service; `/list` shows these titles.
  */
 
 export class SessionBridge {
@@ -88,6 +92,8 @@ export class SessionBridge {
     this.workspaceId = options.workspaceId
     /** Host workspace registry, resolved lazily like the other services. */
     this.workspaceRegistry = options.workspaceRegistry
+    /** Host session-title service; titles are what `/list` has to show. */
+    this.sessionTitle = options.sessionTitle
     /** @type {{ provider: string, model: string } | undefined} */
     this.lastRoute = undefined
     /** @type {Map<string, { agent: any, handle: any, lastSeq: number }>} */
@@ -157,6 +163,10 @@ export class SessionBridge {
       sessionId = String(created?.sessionId ?? '')
       if (sessionId === '') throw new Error('the host did not report the id of the session it created')
       rememberConversation(conversationId, sessionId)
+      // Bookkeeping from the very first moment: a line whose `info` exists is a line
+      // we can judge, and one without a title or a turn is pruned when the chat moves
+      // on instead of lingering in `/list`.
+      noteLine(conversationId, sessionId, {})
       const where = describeWorkspace(this.#workspaceOf(conversationId))
       this.logger.info?.(
         `created session ${sessionId} for conversation ${conversationId} (preset ${String(created?.agentPreset ?? 'default')}, ${where})`,
@@ -324,6 +334,7 @@ export class SessionBridge {
     const handle = this.agents?.get?.(sessionId)
     const agent = handle?.agent ?? handle
     const session = this.#sessionsService()?.get?.(sessionId) ?? agent?.session
+    this.#captureTitle(conversationId, sessionId, session)
     return {
       sessionId,
       session,
@@ -365,6 +376,7 @@ export class SessionBridge {
     const freshId = `wechat-${safeSegment(conversationId).slice(0, 40)}-${randomUUID().slice(0, 8)}`
     const entry = await this.#createAgent(freshId, conversationId)
     rememberConversation(conversationId, freshId)
+    noteLine(conversationId, freshId, {})
     this.logger.info?.(`created session ${freshId} for conversation ${conversationId}`)
     return entry
   }
@@ -496,6 +508,10 @@ export class SessionBridge {
         `queued a turn for ${conversationId} (session ${sessionId}, seq ${fromSeq} -> ${afterSubmit}, status=${String(entry.agent?.status ?? 'unknown')})`,
       )
       const result = await this.#awaitReply(conversationId, entry, fromSeq)
+      // One finished turn is the proof that this line holds a conversation; without
+      // it `/list` would keep showing sessions the user never talked to.
+      noteLine(conversationId, sessionId, { turn: true })
+      this.#captureTitle(conversationId, sessionId, this.#sessionOf(entry))
       // The reply is returned, not sent: the runtime owns delivery so that
       // markdown flattening, chunking and code-block attachments happen once,
       // in one place. sendText here is only for progress hints.
@@ -692,6 +708,38 @@ export class SessionBridge {
   }
 
   /**
+   * Remember what the host calls this session, so `/list` can name it.
+   *
+   * The title is a host projection (`session/title` events, folded by the host's own
+   * `sessionTitle` service). Reading it costs a `findLast` over the in-memory log, so
+   * it is safe to do after every turn; a host without that service gets the same fold
+   * done locally.
+   * @param {string} conversationId
+   * @param {string} sessionId
+   * @param {any} session
+   */
+  #captureTitle(conversationId, sessionId, session) {
+    if (session === undefined || session === null) return
+    let title
+    try {
+      const snapshot = this.sessionTitle?.()?.get?.(session)
+      if (typeof snapshot?.title === 'string') title = snapshot.title
+    } catch {}
+    if (title === undefined) {
+      try {
+        const events = session.snapshotEvents?.() ?? []
+        for (const event of events) {
+          if (event?.type === 'session/title' && typeof event.data?.title === 'string') title = event.data.title
+        }
+      } catch {}
+    }
+    if (typeof title !== 'string') return
+    const trimmed = title.trim()
+    if (trimmed === '') return
+    noteLine(conversationId, sessionId, { title: trimmed })
+  }
+
+  /**
    * Tools still running, read fresh from the tail of the log.
    * @param {any} entry
    * @param {number} lastSeq
@@ -747,10 +795,58 @@ export class SessionBridge {
   }
 
   /**
+   * Drop one remembered line, disposing it first if it is the live one.
+   * @param {string} conversationId
+   * @param {string} sessionId
+   */
+  async forgetLine(conversationId, sessionId) {
+    const entry = this.live.get(conversationId)
+    if (entry?.sessionId === sessionId) {
+      this.live.delete(conversationId)
+      if (entry?.handle?.dispose !== undefined) await entry.handle.dispose().catch(() => {})
+    }
+    return forgetLineState(conversationId, sessionId)
+  }
+
+  /**
+   * Best available title/turn count for one remembered session.
+   *
+   * Two sources, cheapest first: the live session's own title projection, then the
+   * host's on-disk projection cache (which also covers sessions created before this
+   * plugin existed, e.g. by the desktop GUI). Whatever is found is persisted, so the
+   * next `/list` is a pure state read.
+   * @param {string} conversationId
+   * @param {string} sessionId
+   * @returns {{ title?: string, turns?: number, at?: number }}
+   */
+  lineMetaFor(conversationId, sessionId) {
+    /** @type {{ title?: string, turns?: number, at?: number }} */
+    const meta = {}
+    const live = this.#sessionsService()?.get?.(sessionId)
+    if (live !== undefined && live !== null) {
+      let title
+      try {
+        const snapshot = this.sessionTitle?.()?.get?.(live)
+        if (typeof snapshot?.title === 'string') title = snapshot.title
+      } catch {}
+      if (typeof title === 'string' && title.trim() !== '') meta.title = title.trim()
+    }
+    const cached = readSessionCache(sessionId)
+    if (cached !== null) {
+      if (meta.title === undefined && cached.title !== undefined) meta.title = cached.title
+      if (cached.turns !== undefined) meta.turns = cached.turns
+      if (cached.at !== undefined) meta.at = cached.at
+    }
+    if (meta.title !== undefined || meta.turns !== undefined) {
+      noteLine(conversationId, sessionId, { ...(meta.title === undefined ? {} : { title: meta.title }), ...(meta.turns === undefined ? {} : { turns: meta.turns }) })
+    }
+    return meta
+  }
+
+  /**
    * @param {string} conversationId
    */
-  sessionIdFor(conversationId) {
-    return this.live.get(conversationId)?.sessionId ?? sessionFor(conversationId)
+  sessionIdFor(conversationId) {    return this.live.get(conversationId)?.sessionId ?? sessionFor(conversationId)
   }
 
   /** Dispose every live agent; used on plugin unload. */

@@ -22,6 +22,7 @@ export const HELP_TEXT = [
   '/new [标题] — 另起一条会话线（旧会话可用 /use 切回）',
   '/list — 列出这条聊天用过的会话线',
   '/use <序号> — 切回某条会话线',
+  '/forget <序号> — 删掉某条会话线（不影响磁盘上的会话）',
   '/status — 当前会话、工作区、忙碌状态',
   '/queue — 看正在跑的回合和排队中的消息',
   '/drop <序号> — 撤掉一条排队中的消息',
@@ -55,6 +56,7 @@ const KNOWN = new Set([
   'new',
   'list',
   'use',
+  'forget',
   'cancel',
   'ws',
   'diag',
@@ -116,6 +118,7 @@ export class CommandRouter {
       new: async (rest) => this.#new(conversationId, rest),
       list: async () => this.#list(conversationId),
       use: async (rest) => this.#use(conversationId, rest),
+      forget: async (rest) => this.#forget(conversationId, rest),
       cancel: async () => this.#cancel(conversationId),
       queue: async () => this.queue.summary?.(conversationId) ?? '队列状态不可用。',
       q: async () => this.queue.summary?.(conversationId) ?? '队列状态不可用。',
@@ -165,11 +168,24 @@ export class CommandRouter {
    * @param {string} conversationId
    */
   async #list(conversationId) {
-    const lines = linesFor(conversationId)
+    const lines = linesFor(conversationId).map((line) => {
+      // A line from before this plugin kept titles has no title yet; the host cache
+      // can still name it, and the bridge persists whatever it finds.
+      if (line.title !== undefined || typeof this.bridge.lineMetaFor !== 'function') return line
+      const meta = this.bridge.lineMetaFor(conversationId, line.sessionId) ?? {}
+      return {
+        ...line,
+        ...(meta.title === undefined ? {} : { title: meta.title }),
+        ...(line.turns === undefined && meta.turns !== undefined ? { turns: meta.turns } : {}),
+      }
+    })
     if (lines.length === 0) return '这条聊天还没有会话线。发一条消息就会创建第一条。'
     return [
-      '会话线（最新在前）：',
-      ...lines.map((line, index) => `${index + 1}. ${line.current ? '▶ ' : '  '}${shortId(line.sessionId)}${line.current ? '（当前）' : ''}`),
+      `会话线（共 ${lines.length} 条，最新在前）：`,
+      ...lines.map((line, index) => {
+        const marker = line.current ? '▶ ' : '   '
+        return `${index + 1}. ${marker}${describeLine(line)}`
+      }),
       '',
       '发 /use <序号> 切回某条。',
     ].join('\n')
@@ -187,7 +203,23 @@ export class CommandRouter {
     if (target === undefined) return `没有第 ${index} 条会话线。发 /list 看现有编号。`
     if (target.current) return `第 ${index} 条已经是当前会话线了。`
     const ok = await this.bridge.adopt(conversationId, target.sessionId)
-    return ok ? `已切到第 ${index} 条：${shortId(target.sessionId)}。下次消息会恢复它的上下文。` : '切换失败：这条会话线不在记录里。'
+    return ok ? `已切到第 ${index} 条：${describeLine(target)}。下次消息会恢复它的上下文。` : '切换失败：这条会话线不在记录里。'
+  }
+
+  /**
+   * @param {string} conversationId
+   * @param {string} rest
+   */
+  async #forget(conversationId, rest) {
+    const index = Number.parseInt(rest, 10)
+    if (Number.isFinite(index) === false) return '用法：/forget <序号>，序号来自 /list。'
+    const target = linesFor(conversationId)[index - 1]
+    if (target === undefined) return `没有第 ${index} 条会话线。发 /list 看现有编号。`
+    const removed = await this.bridge.forgetLine?.(conversationId, target.sessionId)
+    if (removed === false) return '删除失败：这条会话线不在记录里。'
+    return target.current
+      ? `已删掉第 ${index} 条：${describeLine(target)}。下一条消息会开新的会话线。`
+      : `已删掉第 ${index} 条：${describeLine(target)}。`
   }
 
   /**
@@ -243,6 +275,36 @@ export class CommandRouter {
       '下一条消息会在新工作区开一条会话线；旧会话还在 /list 里，/use 可以切回去。',
     ].join('\n')
   }
+}
+
+/**
+ * One line as the phone should see it: the host's title, not an opaque id.
+ *
+ * A session id means nothing to a human holding a phone, and the number in front of
+ * the line already identifies it for `/use`. The id only appears when the host never
+ * titled the session, so the entry is still traceable in `/status` and the logs.
+ * @param {{ sessionId: string, title?: string, turns?: number, at?: number, current: boolean }} line
+ */
+function describeLine(line) {
+  const title = typeof line.title === 'string' && line.title !== '' ? line.title : '（未命名）'
+  const facts = []
+  if (line.current !== true && typeof line.turns === 'number' && line.turns > 0) facts.push(`${line.turns} 轮`)
+  if (typeof line.at === 'number') facts.push(formatAge(line.at))
+  if (line.title === undefined) facts.push(shortId(line.sessionId))
+  return facts.length === 0 ? title : `${title}（${facts.join(' · ')}）`
+}
+
+/**
+ * @param {number} at epoch milliseconds
+ * @param {number} [now]
+ */
+export function formatAge(at, now = Date.now()) {
+  const minutes = Math.floor((now - at) / 60_000)
+  if (Number.isFinite(minutes) === false || minutes < 1) return '刚刚'
+  if (minutes < 60) return `${minutes} 分钟前`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时前`
+  return `${Math.floor(hours / 24)} 天前`
 }
 
 /**

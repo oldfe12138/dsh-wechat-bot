@@ -286,6 +286,9 @@ export class Runtime {
       controller: () => this.ctx.get?.('sessionController'),
       sessions: () => this.ctx.get?.('sessions'),
       workspaceRegistry: () => this.ctx.get?.('workspaceRegistry'),
+      // `/list` must show titles, not session ids; the host folds them from
+      // `session/title` events and exposes them through this service.
+      sessionTitle: () => this.ctx.get?.('sessionTitle'),
       cwd: this.config.cwd,
       workspaceId: this.config.workspaceId,
       config: this.config,

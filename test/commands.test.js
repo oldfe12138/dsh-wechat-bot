@@ -8,11 +8,11 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-wechat-cmd-'))
 process.env.DSH_HOME = home
 
 const { CommandRouter, parseCommand, HELP_TEXT } = await import('../src/bridge/commands.js')
-const { rememberConversation, linesFor, adoptSession } = await import('../src/state/conversations.js')
+const { rememberConversation, linesFor, adoptSession, noteLine, forgetLine } = await import('../src/state/conversations.js')
 
 /** @param {Partial<{ busy: boolean, cancelled: boolean, starts: number, workspace: { path: string, title: string }, queueCount: number }>} state */
 function makeRouter(state = /** @type {any} */ ({})) {
-  const calls = { new: 0, adopt: [], cancel: 0, switch: [] }
+  const calls = { new: 0, adopt: [], forget: [], cancel: 0, switch: [] }
   const bridge = {
     sessionIdFor: () => 'wechat-dm_abc-1234',
     isBusy: () => state.busy === true,
@@ -24,11 +24,16 @@ function makeRouter(state = /** @type {any} */ ({})) {
       calls.adopt.push(sessionId)
       return adoptSession(conversationId, sessionId)
     },
+    forgetLine: async (conversationId, sessionId) => {
+      calls.forget.push(sessionId)
+      return forgetLine(conversationId, sessionId)
+    },
     cancel: async () => {
       calls.cancel += 1
       return state.cancelled !== false
     },
     workspaceFor: () => state.workspace ?? null,
+    ...(state.lineMeta === undefined ? {} : { lineMetaFor: () => state.lineMeta }),
     switchWorkspace: async (conversationId, target) => {
       calls.switch.push(target)
       if (target === null) return { title: '', path: '' }
@@ -113,16 +118,57 @@ test('/new starts a session and keeps the old one addressable', async () => {
   assert.match(reply, /标题：重构登录/)
 })
 
-test('/list numbers the lines, current first', async () => {
+test('/list names the lines by title, current first', async () => {
   rememberConversation('dm_list', 'wechat-one')
   rememberConversation('dm_list', 'wechat-two')
+  noteLine('dm_list', 'wechat-one', { title: '重构登录', turn: true })
+  noteLine('dm_list', 'wechat-two', { title: '查一下工作区', turn: true })
   const { router } = makeRouter()
   const reply = await router.handle({ conversationId: 'dm_list', text: '/list' })
   const rows = reply.split('\n').filter((line) => /^\d\./.test(line))
   assert.equal(rows.length, 2)
-  assert.match(rows[0], /wechat-two/)
-  assert.match(rows[0], /当前/)
-  assert.match(rows[1], /wechat-one/)
+  // The title is the identity a human recognises; the session id never leads the row.
+  assert.match(rows[0], /▶ 查一下工作区/)
+  assert.doesNotMatch(rows[0], /wechat-two/)
+  assert.match(rows[1], /重构登录/)
+  assert.doesNotMatch(rows[1], /wechat-one/)
+  // Counts in the header must match the number of rows.
+  assert.match(reply, /共 2 条/)
+})
+
+test('/list falls back to the id only when the host never titled the session', async () => {
+  rememberConversation('dm_untitled', 'wechat-quiet')
+  const { router } = makeRouter()
+  const reply = await router.handle({ conversationId: 'dm_untitled', text: '/list' })
+  assert.match(reply, /（未命名）/)
+  assert.match(reply, /wechat-quiet/)
+})
+
+test('a line in which nothing was said is pruned instead of counted', async () => {
+  rememberConversation('dm_prune', 'wechat-real')
+  noteLine('dm_prune', 'wechat-real', { title: '真聊过', turn: true })
+  // A second session was created (workspace switch, `/new`, broken-session retry)
+  // but no message ever reached it, and the chat then moved on again.
+  rememberConversation('dm_prune', 'wechat-empty')
+  noteLine('dm_prune', 'wechat-empty', {})
+  rememberConversation('dm_prune', 'wechat-next')
+  noteLine('dm_prune', 'wechat-next', {})
+  const lines = linesFor('dm_prune')
+  // `wechat-next` is current but empty, so it is not a line either: `/list` must not
+  // offer a session that has nothing to resume.
+  assert.deepEqual(lines.map((line) => line.sessionId), ['wechat-real'])
+})
+
+test('/status counts only lines that hold a conversation', async () => {
+  rememberConversation('dm_count', 'wechat-kept')
+  noteLine('dm_count', 'wechat-kept', { turn: true })
+  rememberConversation('dm_count', 'wechat-phantom')
+  noteLine('dm_count', 'wechat-phantom', {})
+  rememberConversation('dm_count', 'wechat-live')
+  noteLine('dm_count', 'wechat-live', { turn: true })
+  const { router } = makeRouter()
+  const reply = await router.handle({ conversationId: 'dm_count', text: '/status' })
+  assert.match(reply, /会话线：2 条/)
 })
 
 test('/use switches to a numbered line and refuses nonsense', async () => {
@@ -144,6 +190,41 @@ test('line history is deduplicated and capped', () => {
   assert.equal(lines[0].current, true)
   assert.equal(lines[0].sessionId, 'wechat-24')
   assert.equal(lines.length <= 21, true, 'history must stay bounded')
+})
+
+test('/list backfills a title from the host cache for a legacy line', async () => {
+  rememberConversation('dm_backfill', 'session-legacy')
+  // No noteLine: this chat was recorded by an older build that kept no bookkeeping.
+  const { router } = makeRouter({ lineMeta: { title: '宿主里聊过的标题', turns: 5 } })
+  const reply = await router.handle({ conversationId: 'dm_backfill', text: '/list' })
+  assert.match(reply, /宿主里聊过的标题/)
+  assert.doesNotMatch(reply, /session-legacy/)
+})
+
+test('/forget removes a line and renumbers the rest', async () => {
+  rememberConversation('dm_forget', 'wechat-first')
+  noteLine('dm_forget', 'wechat-first', { title: '旧会话', turn: true })
+  rememberConversation('dm_forget', 'wechat-second')
+  noteLine('dm_forget', 'wechat-second', { title: '当前会话', turn: true })
+  const { router, calls } = makeRouter()
+  const reply = await router.handle({ conversationId: 'dm_forget', text: '/forget 2' })
+  assert.match(reply, /已删掉第 2 条/)
+  assert.match(reply, /旧会话/)
+  assert.deepEqual(calls.forget, ['wechat-first'])
+  const rows = (await router.handle({ conversationId: 'dm_forget', text: '/list' })).split('\n').filter((line) => /^\d\./.test(line))
+  assert.equal(rows.length, 1)
+  assert.match(rows[0], /当前会话/)
+})
+
+test('/forget on the current line leaves the chat ready for a new one', async () => {
+  rememberConversation('dm_forget_cur', 'wechat-only')
+  noteLine('dm_forget_cur', 'wechat-only', { title: '要删的', turn: true })
+  const { router } = makeRouter()
+  const reply = await router.handle({ conversationId: 'dm_forget_cur', text: '/forget 1' })
+  assert.match(reply, /下一条消息会开新的会话线/)
+  assert.deepEqual(linesFor('dm_forget_cur'), [])
+  assert.match(await router.handle({ conversationId: 'dm_forget_cur', text: '/forget 7' }), /没有第 7 条/)
+  assert.match(await router.handle({ conversationId: 'dm_forget_cur', text: '/forget x' }), /用法/)
 })
 
 test('/cancel reports whether anything was running', async () => {

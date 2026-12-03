@@ -5,6 +5,16 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.7.4] — unreleased
+
+### Fixed
+
+- `/list` printed session ids, because `linesFor` only ever kept an id; the chat had no idea what 「session-7b898f61…」 was, and a chat that had switched workspace or opened `/new` a few times also listed *empty* sessions — `/new` and `/ws` pushed the previous session into `lines` even when nothing had ever been said in it, so the count drifted from what the user could see. Lines now carry DSH's own title plus a turn count and a timestamp (`noteLine` in `src/state/conversations.js`, fed by `sessionTitle.get()` in `src/bridge/session-bridge.js`), `/list` renders `1. ▶ 标题（9 轮 · 3 分钟前）`, and a line is only kept once it holds a conversation — `holdsLine` also consults DSH's projection cache so a session the desktop GUI used is never pruned just because this chat has not talked in it yet. Records written before the bookkeeping existed are backfilled from `~/.dsh/storages/session_projcache` (`src/state/session-cache.js`), so lines recorded by 0.7.3 and earlier get their title on first sight instead of showing an id forever.
+
+### Added
+
+- `/forget <n>` drops one line of the chat (the session file stays on disk, it just stops being listed); on the current line the next message opens a fresh session.
+
 ## [0.7.3] — unreleased
 
 ### Fixed

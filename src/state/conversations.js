@@ -10,6 +10,7 @@
 
 import { readJsonSync, writeJsonAtomicSync } from './store.js'
 import { STATE_FILE } from './paths.js'
+import { readSessionCache } from './session-cache.js'
 
 /**
  * @typedef {object} ConversationWorkspace
@@ -19,14 +20,71 @@ import { STATE_FILE } from './paths.js'
  */
 
 /**
+ * @typedef {object} LineInfo
+ * @property {string} [title] what the host calls this session
+ * @property {number} [turns] completed turns, the proof that it holds a conversation
+ * @property {number} [at] last time this line was used
+ */
+
+/**
  * @typedef {object} ConversationRecord
  * @property {string} [sessionId]
  * @property {string} [title]
  * @property {number} [createdAt]
  * @property {number} [lastUsedAt]
  * @property {string[]} [lines] sessions this chat used before `sessionId`, newest first
+ * @property {Record<string, LineInfo>} [info] per-session title/turn bookkeeping
  * @property {ConversationWorkspace} [workspace] where this chat's sessions live
  */
+
+/** How many past lines one chat may keep. */
+const MAX_LINES = 20
+
+/**
+ * A line is worth showing only if something happened in it.
+ *
+ * Switching workspace or starting a new line before the first message used to leave
+ * an empty session behind, and `/list` then counted lines the user never talked to.
+ * @param {ConversationRecord} record
+ * @param {string} sessionId
+ */
+function holdsConversation(record, sessionId) {
+  const info = record.info?.[sessionId]
+  return typeof info?.title === 'string' || (info?.turns ?? 0) > 0
+}
+
+/**
+ * Remember something about one session line.
+ * @param {string} conversationId
+ * @param {string} sessionId
+ * @param {{ title?: string, turn?: boolean, turns?: number }} patch
+ */
+export function noteLine(conversationId, sessionId, patch) {
+  if (typeof sessionId !== 'string' || sessionId === '') return null
+  const { conversations } = loadConversations()
+  const record = conversations[conversationId] ?? { createdAt: Date.now() }
+  const info = { ...(record.info?.[sessionId] ?? {}) }
+  if (patch.title !== undefined) info.title = patch.title
+  if (patch.turn === true) info.turns = (info.turns ?? 0) + 1
+  // Backfilled counts come from the host cache and may be larger than what this
+  // process observed; they must never go backwards.
+  if (patch.turns !== undefined && patch.turns > (info.turns ?? 0)) info.turns = patch.turns
+  info.at = Date.now()
+  record.info = { ...(record.info ?? {}), [sessionId]: info }
+  conversations[conversationId] = record
+  saveConversations(conversations)
+  return info
+}
+
+/**
+ * What we know about one line.
+ * @param {string} conversationId
+ * @param {string} sessionId
+ * @returns {LineInfo | undefined}
+ */
+export function lineInfoOf(conversationId, sessionId) {
+  return loadConversations().conversations[conversationId]?.info?.[sessionId]
+}
 
 /** @returns {{ conversations: Record<string, ConversationRecord> }} */
 export function loadConversations() {
@@ -66,13 +124,17 @@ export function rememberConversation(conversationId, sessionId, title) {
   const lines = (previous?.lines ?? []).filter((id) => id !== sessionId)
   const previousSession = typeof previous?.sessionId === 'string' && previous.sessionId !== '' ? previous.sessionId : undefined
   // Only a real earlier session becomes a line: a chat may already have a workspace
-  // (or a title) without ever having opened a session.
-  if (previousSession !== undefined && previousSession !== sessionId && lines.includes(previousSession) === false) {
+  // (or a title) without ever having opened a session, and a line in which nothing
+  // was ever said would only clutter `/list`.
+  const keepPrevious = previousSession !== undefined && previous !== undefined && holdsLine(previous, previousSession)
+  if (keepPrevious && previousSession !== sessionId && lines.includes(previousSession) === false) {
     lines.unshift(previousSession)
   }
+  const kept = lines.slice(0, MAX_LINES)
   conversations[conversationId] = {
     sessionId,
-    ...(lines.length === 0 ? {} : { lines: lines.slice(0, 20) }),
+    ...(kept.length === 0 ? {} : { lines: kept }),
+    ...trimInfo(previous?.info, [sessionId, ...kept]),
     ...(title === undefined ? (previous?.title === undefined ? {} : { title: previous.title }) : { title }),
     ...(previous?.workspace === undefined ? {} : { workspace: previous.workspace }),
     createdAt: previous?.createdAt ?? Date.now(),
@@ -80,6 +142,38 @@ export function rememberConversation(conversationId, sessionId, title) {
   }
   saveConversations(conversations)
   return conversations[conversationId]
+}
+
+/**
+ * Whether an earlier session should stay in `lines`.
+ *
+ * Records written before `info` existed carry no turn counts; keeping those lines is
+ * the only way their context stays reachable, so unknown means keep. A session this
+ * process created but never used can still be a real conversation — the desktop GUI
+ * may have talked in it — so the host cache gets the last word before a line is
+ * dropped for good.
+ * @param {ConversationRecord} record
+ * @param {string} sessionId
+ */
+function holdsLine(record, sessionId) {
+  const info = record.info?.[sessionId]
+  if (info === undefined) return true
+  if (holdsConversation(record, sessionId)) return true
+  const cached = readSessionCache(sessionId)
+  return cached !== null && ((cached.turns ?? 0) > 0 || cached.title !== undefined)
+}
+
+/**
+ * Keep only the bookkeeping entries of sessions that are still listed.
+ * @param {Record<string, LineInfo> | undefined} info
+ * @param {string[]} ids
+ */
+function trimInfo(info, ids) {
+  if (info === undefined) return {}
+  /** @type {Record<string, LineInfo>} */
+  const kept = {}
+  for (const id of ids) if (info[id] !== undefined) kept[id] = info[id]
+  return Object.keys(kept).length === 0 ? {} : { info: kept }
 }
 
 /**
@@ -145,10 +239,48 @@ export function clearSession(conversationId) {
   const record = conversations[conversationId]
   if (record === undefined) return false
   const known = [record.sessionId, ...(record.lines ?? [])].filter((id) => typeof id === 'string' && id !== '')
-  const lines = known.filter((id, index) => known.indexOf(id) === index)
+  const unique = known.filter((id, index) => known.indexOf(id) === index)
+  // A line that never held a message is not worth returning to: `/ws` and `/new`
+  // both land here, and keeping empty sessions made `/list` show phantom entries.
+  const lines = unique.filter((id) => holdsLine(record, id)).slice(0, MAX_LINES)
   delete record.sessionId
   if (lines.length === 0) delete record.lines
-  else record.lines = lines.slice(0, 20)
+  else record.lines = lines
+  const trimmed = trimInfo(record.info, lines)
+  if (trimmed.info === undefined) delete record.info
+  else record.info = trimmed.info
+  record.lastUsedAt = Date.now()
+  conversations[conversationId] = record
+  saveConversations(conversations)
+  return true
+}
+
+/**
+ * Drop one line from the history, current or past.
+ *
+ * `linesFor` prunes empty sessions on its own, but a line left over from an older
+ * build (no title, no turn count) cannot be judged, and `/list` would keep counting
+ * it forever. `/forget` is the deliberate removal for exactly that case.
+ * @param {string} conversationId
+ * @param {string} sessionId
+ * @returns {boolean} whether the chat knew this session
+ */
+export function forgetLine(conversationId, sessionId) {
+  const { conversations } = loadConversations()
+  const record = conversations[conversationId]
+  if (record === undefined) return false
+  const known = record.sessionId === sessionId || (record.lines ?? []).includes(sessionId)
+  if (known === false) return false
+  const wasCurrent = record.sessionId === sessionId
+  const lines = (record.lines ?? []).filter((id) => id !== sessionId)
+  if (wasCurrent) delete record.sessionId
+  if (lines.length === 0) delete record.lines
+  else record.lines = lines
+  // The current session keeps its bookkeeping even though it is not in `lines`.
+  const living = [record.sessionId, ...lines].filter((id) => typeof id === 'string' && id !== '')
+  const trimmed = trimInfo(record.info, living)
+  if (trimmed.info === undefined) delete record.info
+  else record.info = trimmed.info
   record.lastUsedAt = Date.now()
   conversations[conversationId] = record
   saveConversations(conversations)
@@ -158,15 +290,22 @@ export function clearSession(conversationId) {
 /**
  * Every session this chat has used, current first.
  * @param {string} conversationId
- * @returns {{ sessionId: string, current: boolean }[]}
+ * @returns {{ sessionId: string, current: boolean, title?: string, turns?: number, at?: number }[]}
  */
 export function linesFor(conversationId) {
   const record = loadConversations().conversations[conversationId]
   if (record === undefined) return []
   const current = typeof record.sessionId === 'string' && record.sessionId !== '' ? record.sessionId : undefined
   const past = (record.lines ?? []).filter((id) => id !== current)
-  const ids = current === undefined ? past : [current, ...past]
-  return ids.map((sessionId, index) => ({ sessionId, current: index === 0 && current !== undefined }))
+  const ids = (current === undefined ? past : [current, ...past]).filter((id) => holdsLine(record, id))
+  return ids.map((sessionId, index) => {
+    const info = record.info?.[sessionId]
+    const line = { sessionId, current: index === 0 && current !== undefined }
+    if (typeof info?.title === 'string' && info.title !== '') line.title = info.title
+    if (info?.turns !== undefined) line.turns = info.turns
+    if (info?.at !== undefined) line.at = info.at
+    return line
+  })
 }
 
 /**
