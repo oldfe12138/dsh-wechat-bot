@@ -184,6 +184,17 @@ test('/use switches to a numbered line and refuses nonsense', async () => {
   assert.match(await router.handle({ conversationId: 'dm_use', text: '/use 第二' }), /用法/)
 })
 
+test('/use names a legacy line from the host cache too', async () => {
+  rememberConversation('dm_use_legacy', 'session-legacy')
+  rememberConversation('dm_use_legacy', 'wechat-now')
+  noteLine('dm_use_legacy', 'wechat-now', { turn: true })
+  const { router, calls } = makeRouter({ lineMeta: { title: '桌面里起的标题', turns: 4 } })
+  const reply = await router.handle({ conversationId: 'dm_use_legacy', text: '/use 2' })
+  assert.match(reply, /桌面里起的标题/)
+  assert.doesNotMatch(reply, /session-legacy/)
+  assert.deepEqual(calls.adopt, ['session-legacy'])
+})
+
 test('line history is deduplicated and capped', () => {
   for (let index = 0; index < 25; index += 1) rememberConversation('dm_cap', `wechat-${index}`)
   const lines = linesFor('dm_cap')

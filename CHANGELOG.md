@@ -5,6 +5,12 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.7.5] — unreleased
+
+### Fixed
+
+- `/use` and `/forget` now name a line recorded by an older build too. Both answered with the raw session id because only `/list` consulted the host cache; the naming step is one shared helper (`#nameLine` in `src/bridge/commands.js`), so any command that quotes a line gets the title.
+
 ## [0.7.4] — unreleased
 
 ### Fixed

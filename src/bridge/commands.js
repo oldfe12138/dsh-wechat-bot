@@ -165,20 +165,26 @@ export class CommandRouter {
   }
 
   /**
+   * Adds a name to a line recorded before this plugin kept titles. The host cache
+   * can still name it, and the bridge persists whatever it finds.
+   * @param {string} conversationId
+   * @param {ReturnType<typeof linesFor>[number]} line
+   */
+  #nameLine(conversationId, line) {
+    if (line.title !== undefined || typeof this.bridge.lineMetaFor !== 'function') return line
+    const meta = this.bridge.lineMetaFor(conversationId, line.sessionId) ?? {}
+    return {
+      ...line,
+      ...(meta.title === undefined ? {} : { title: meta.title }),
+      ...(line.turns === undefined && meta.turns !== undefined ? { turns: meta.turns } : {}),
+    }
+  }
+
+  /**
    * @param {string} conversationId
    */
   async #list(conversationId) {
-    const lines = linesFor(conversationId).map((line) => {
-      // A line from before this plugin kept titles has no title yet; the host cache
-      // can still name it, and the bridge persists whatever it finds.
-      if (line.title !== undefined || typeof this.bridge.lineMetaFor !== 'function') return line
-      const meta = this.bridge.lineMetaFor(conversationId, line.sessionId) ?? {}
-      return {
-        ...line,
-        ...(meta.title === undefined ? {} : { title: meta.title }),
-        ...(line.turns === undefined && meta.turns !== undefined ? { turns: meta.turns } : {}),
-      }
-    })
+    const lines = linesFor(conversationId).map((line) => this.#nameLine(conversationId, line))
     if (lines.length === 0) return '这条聊天还没有会话线。发一条消息就会创建第一条。'
     return [
       `会话线（共 ${lines.length} 条，最新在前）：`,
@@ -198,9 +204,9 @@ export class CommandRouter {
   async #use(conversationId, rest) {
     const index = Number.parseInt(rest, 10)
     if (Number.isFinite(index) === false) return '用法：/use <序号>，序号来自 /list。'
-    const lines = linesFor(conversationId)
-    const target = lines[index - 1]
-    if (target === undefined) return `没有第 ${index} 条会话线。发 /list 看现有编号。`
+    const raw = linesFor(conversationId)[index - 1]
+    if (raw === undefined) return `没有第 ${index} 条会话线。发 /list 看现有编号。`
+    const target = this.#nameLine(conversationId, raw)
     if (target.current) return `第 ${index} 条已经是当前会话线了。`
     const ok = await this.bridge.adopt(conversationId, target.sessionId)
     return ok ? `已切到第 ${index} 条：${describeLine(target)}。下次消息会恢复它的上下文。` : '切换失败：这条会话线不在记录里。'
@@ -213,8 +219,9 @@ export class CommandRouter {
   async #forget(conversationId, rest) {
     const index = Number.parseInt(rest, 10)
     if (Number.isFinite(index) === false) return '用法：/forget <序号>，序号来自 /list。'
-    const target = linesFor(conversationId)[index - 1]
-    if (target === undefined) return `没有第 ${index} 条会话线。发 /list 看现有编号。`
+    const raw = linesFor(conversationId)[index - 1]
+    if (raw === undefined) return `没有第 ${index} 条会话线。发 /list 看现有编号。`
+    const target = this.#nameLine(conversationId, raw)
     const removed = await this.bridge.forgetLine?.(conversationId, target.sessionId)
     if (removed === false) return '删除失败：这条会话线不在记录里。'
     return target.current

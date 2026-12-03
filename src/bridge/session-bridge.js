@@ -846,7 +846,8 @@ export class SessionBridge {
   /**
    * @param {string} conversationId
    */
-  sessionIdFor(conversationId) {    return this.live.get(conversationId)?.sessionId ?? sessionFor(conversationId)
+  sessionIdFor(conversationId) {
+    return this.live.get(conversationId)?.sessionId ?? sessionFor(conversationId)
   }
 
   /** Dispose every live agent; used on plugin unload. */
