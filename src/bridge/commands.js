@@ -20,15 +20,17 @@ import { linesFor } from '../state/conversations.js'
 export const HELP_TEXT = [
   '可用命令（直接发消息就是聊天）：',
   '/new [标题] — 另起一条会话线（旧会话可用 /use 切回）',
-  '/list — 列出这条聊天用过的会话线',
-  '/use <序号> — 切回某条会话线',
-  '/forget <序号> — 删掉某条会话线（不影响磁盘上的会话）',
+  '/list — 列出当前工作区的会话（本聊天用过的其它目录会话附在后面）',
+  '/use <序号> — 切到某个会话',
+  '/rm <序号> — 删除某个会话（DSH 里归档，不再出现在列表）',
+  '/forget <序号> — 只从本聊天的记录里移除，不动磁盘上的会话',
   '/status — 当前会话、工作区、忙碌状态',
   '/queue — 看正在跑的回合和排队中的消息',
   '/drop <序号> — 撤掉一条排队中的消息',
   '/cancel — 中断正在跑的回合',
   '/send <路径> — 把本机文件发给你（相对路径按当前工作区）',
   '/ws — 列出工作区；/ws <序号> 切换，/ws 0 恢复默认',
+  '/rmws — 删除当前工作区的登记（目录和会话都留在磁盘上，需再发 /rmws yes 确认）',
   '/config — 看配置；/config <键> 看一项，/config <键> <值> 改一项',
   '/diag — 自检：登录、轮询、白名单、审批策略',
   '/help — 这条帮助',
@@ -57,6 +59,8 @@ const KNOWN = new Set([
   'list',
   'use',
   'forget',
+  'rm',
+  'rmws',
   'cancel',
   'ws',
   'diag',
@@ -119,6 +123,8 @@ export class CommandRouter {
       list: async () => this.#list(conversationId),
       use: async (rest) => this.#use(conversationId, rest),
       forget: async (rest) => this.#forget(conversationId, rest),
+      rm: async (rest) => this.#remove(conversationId, rest),
+      rmws: async (rest) => this.#removeWorkspace(conversationId, rest),
       cancel: async () => this.#cancel(conversationId),
       queue: async () => this.queue.summary?.(conversationId) ?? '队列状态不可用。',
       q: async () => this.queue.summary?.(conversationId) ?? '队列状态不可用。',
@@ -146,7 +152,7 @@ export class CommandRouter {
       `状态：${busy ? '正在跑一个回合' : '空闲'}`,
       `会话：${sessionId ?? '（还没有，发第一条消息时创建）'}`,
       `工作区：${workspace?.path ?? '宿主默认目录'}`,
-      `会话线：${linesFor(conversationId).length} 条`,
+      `本聊天记录的会话线：${linesFor(conversationId).length} 条（/list 看整个工作区）`,
       `审批模式：${this.config.approvalMode}`,
       `打字提示：${this.config.typingIndicator ? '开' : '关'}`,
     ]
@@ -172,6 +178,9 @@ export class CommandRouter {
    */
   #nameLine(conversationId, line) {
     if (line.title !== undefined || typeof this.bridge.lineMetaFor !== 'function') return line
+    // A workspace session this chat never used is not the chat's to record: asking the
+    // host to name it would append a journal line and make it look used later.
+    if (line.used === false) return line
     const meta = this.bridge.lineMetaFor(conversationId, line.sessionId) ?? {}
     return {
       ...line,
@@ -182,19 +191,58 @@ export class CommandRouter {
   }
 
   /**
+   * The sessions this chat can switch to.
+   *
+   * One source feeds `/list`, `/use`, `/forget` and `/rm`, so a number always names
+   * the same session whichever command follows. The bridge's workspace catalog wins
+   * when the host offers one; otherwise the chat's own record is all there is.
+   * @param {string} conversationId
+   * @returns {Promise<{ rows: any[], workspace: { id?: string, path?: string, title?: string } | null }>}
+   */
+  async #rows(conversationId) {
+    if (typeof this.bridge.listWorkspaceSessions === 'function') {
+      try {
+        const listed = await this.bridge.listWorkspaceSessions(conversationId)
+        const rows = Array.isArray(listed?.rows) ? listed.rows : []
+        return {
+          rows: rows.map((row) => this.#nameLine(conversationId, row)),
+          workspace: listed?.workspace ?? null,
+        }
+      } catch (error) {
+        this.logger?.warn?.(`could not list the workspace's sessions: ${String(error)}`)
+      }
+    }
+    const workspace = this.bridge.workspaceFor?.(conversationId) ?? null
+    return { rows: linesFor(conversationId).map((line) => this.#nameLine(conversationId, line)), workspace }
+  }
+
+  /**
    * @param {string} conversationId
    */
   async #list(conversationId) {
-    const lines = linesFor(conversationId).map((line) => this.#nameLine(conversationId, line))
-    if (lines.length === 0) return '这条聊天还没有会话线。发一条消息就会创建第一条。'
+    const { rows, workspace } = await this.#rows(conversationId)
+    if (rows.length === 0) return '这个工作区里还没有会话。发一条消息就会创建第一条。'
+    const where =
+      typeof workspace?.title === 'string' && workspace.title !== ''
+        ? `工作区「${workspace.title}」`
+        : typeof workspace?.path === 'string' && workspace.path !== ''
+          ? `工作区 ${workspace.path}`
+          : '工作区'
+    const body = []
+    rows.forEach((row, index) => {
+      // The bridge orders "other directories" after the workspace's own sessions, so a
+      // header before the first one keeps the two groups apart without renumbering.
+      if (index > 0 && row.here === false && rows[index - 1]?.here !== false) {
+        body.push('', '其它目录里本聊天用过的会话：')
+      }
+      const marker = row.current === true ? '▶ ' : '   '
+      body.push(`${index + 1}. ${marker}${describeLine(row)}`)
+    })
     return [
-      `会话线（共 ${lines.length} 条，最新在前）：`,
-      ...lines.map((line, index) => {
-        const marker = line.current ? '▶ ' : '   '
-        return `${index + 1}. ${marker}${describeLine(line)}`
-      }),
+      `${where}的会话（共 ${rows.length} 条，最新在前）：`,
+      ...body,
       '',
-      '发 /use <序号> 切回某条。',
+      '发 /use <序号> 切过去；/rm <序号> 删除；/forget <序号> 只从本聊天的记录里移除。',
     ].join('\n')
   }
 
@@ -205,12 +253,14 @@ export class CommandRouter {
   async #use(conversationId, rest) {
     const index = Number.parseInt(rest, 10)
     if (Number.isFinite(index) === false) return '用法：/use <序号>，序号来自 /list。'
-    const raw = linesFor(conversationId)[index - 1]
-    if (raw === undefined) return `没有第 ${index} 条会话线。发 /list 看现有编号。`
-    const target = this.#nameLine(conversationId, raw)
-    if (target.current) return `第 ${index} 条已经是当前会话线了。`
+    const { rows } = await this.#rows(conversationId)
+    const target = rows[index - 1]
+    if (target === undefined) return `没有第 ${index} 条会话。发 /list 看现有编号。`
+    if (target.current === true) return `第 ${index} 条已经是当前会话线了。`
     const ok = await this.bridge.adopt(conversationId, target.sessionId)
-    return ok ? `已切到第 ${index} 条：${describeLine(target)}。下次消息会恢复它的上下文。` : '切换失败：这条会话线不在记录里。'
+    return ok
+      ? `已切到第 ${index} 条：${describeLine(target)}。下次消息会恢复它的上下文。`
+      : '切换失败：这个会话没法恢复，可能已经被删掉了。'
   }
 
   /**
@@ -220,14 +270,68 @@ export class CommandRouter {
   async #forget(conversationId, rest) {
     const index = Number.parseInt(rest, 10)
     if (Number.isFinite(index) === false) return '用法：/forget <序号>，序号来自 /list。'
-    const raw = linesFor(conversationId)[index - 1]
-    if (raw === undefined) return `没有第 ${index} 条会话线。发 /list 看现有编号。`
-    const target = this.#nameLine(conversationId, raw)
+    const { rows } = await this.#rows(conversationId)
+    const target = rows[index - 1]
+    if (target === undefined) return `没有第 ${index} 条会话。发 /list 看现有编号。`
     const removed = await this.bridge.forgetLine?.(conversationId, target.sessionId)
-    if (removed === false) return '删除失败：这条会话线不在记录里。'
+    if (removed === false) {
+      return `第 ${index} 条不是本聊天用过的会话，没有记录可移除（要删掉它请用 /rm ${index}）。`
+    }
     return target.current
       ? `已删掉第 ${index} 条：${describeLine(target)}。下一条消息会开新的会话线。`
       : `已删掉第 ${index} 条：${describeLine(target)}。`
+  }
+
+  /**
+   * Delete a session outright: archive it in DSH and drop it from this chat.
+   * @param {string} conversationId
+   * @param {string} rest
+   */
+  async #remove(conversationId, rest) {
+    const index = Number.parseInt(rest, 10)
+    if (Number.isFinite(index) === false) return '用法：/rm <序号>，序号来自 /list。'
+    const { rows } = await this.#rows(conversationId)
+    const target = rows[index - 1]
+    if (target === undefined) return `没有第 ${index} 条会话。发 /list 看现有编号。`
+    if (typeof this.bridge.deleteSession !== 'function') return '这个宿主没有提供删除会话的接口。'
+    const result = await this.bridge.deleteSession(conversationId, target.sessionId)
+    if (result?.deleted !== true) return '删除失败：宿主没有接受这次删除。'
+    return [
+      `已删除第 ${index} 条：${describeLine(target)}。`,
+      result.archived === true ? 'DSH 侧边栏不再显示它；磁盘上的会话文件还在。' : 'DSH 侧没有归档成功，它可能仍显示在侧边栏。',
+      target.current === true ? '下一条消息会开一条新的会话线。' : '',
+    ]
+      .filter((line) => line !== '')
+      .join('\n')
+  }
+
+  /**
+   * Remove this chat's workspace registration (never the directory or its sessions).
+   * @param {string} conversationId
+   * @param {string} rest
+   */
+  async #removeWorkspace(conversationId, rest) {
+    const workspace = this.bridge.workspaceFor?.(conversationId) ?? null
+    const where =
+      typeof workspace?.title === 'string' && workspace.title !== ''
+        ? `「${workspace.title}」${typeof workspace.path === 'string' ? `（${workspace.path}）` : ''}`
+        : typeof workspace?.path === 'string' && workspace.path !== ''
+          ? workspace.path
+          : '宿主默认目录'
+    if (rest !== 'yes') {
+      return [
+        `这会从 DSH 删掉工作区登记：${where}。`,
+        '目录、文件、会话历史都留在磁盘上；这条聊天会回到默认目录，下一条消息在新位置开会话。',
+        '确认请发 /rmws yes。',
+      ].join('\n')
+    }
+    if (typeof this.bridge.deleteWorkspace !== 'function') return '这个宿主没有提供删除工作区的接口。'
+    const result = await this.bridge.deleteWorkspace(conversationId)
+    if (result?.deleted !== true) return `删除失败：${result?.reason ?? '宿主没有接受这次删除'}`
+    return [
+      `已删掉工作区登记：${where}。`,
+      '目录、文件和会话都还在磁盘上；这条聊天回到默认目录，下一条消息在那里开新会话，旧会话仍可用 /list 找到并 /use 切回。',
+    ].join('\n')
   }
 
   /**

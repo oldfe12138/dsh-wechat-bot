@@ -14,14 +14,18 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import path from 'node:path'
 import { readReply, describePending } from './session-reader.js'
 import {
   adoptSession,
   clearSession,
   forgetConversation,
   forgetLine as forgetLineState,
+  linesFor,
+  markRemoved,
   noteLine,
   rememberConversation,
+  removedSessions,
   sessionFor,
   setWorkspace,
   workspaceOf,
@@ -45,6 +49,54 @@ export function describeWorkspace(workspace) {
 }
 
 /**
+ * @typedef {object} ListedSession
+ * @property {string} sessionId
+ * @property {boolean} current   the session the next message resumes
+ * @property {boolean} used      this chat has used it before
+ * @property {boolean} here      it lives in the chat's workspace directory
+ * @property {string} [title]    what the host calls it
+ * @property {number} [turns]    completed turns, absent when the cache has none
+ * @property {number} [at]       last activity, epoch milliseconds
+ */
+
+/**
+ * Do two paths name the same directory?
+ *
+ * A session header stores the path the session was created with, so a trailing
+ * separator, a `..` segment or a different letter case is still the same folder.
+ * @param {string} left
+ * @param {string} right
+ * @returns {boolean}
+ */
+function sameDirectory(left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string' || left === '' || right === '') return false
+  const normalize = (value) => {
+    const flat = path.resolve(value)
+    return process.platform === 'win32' ? flat.toLowerCase() : flat
+  }
+  try {
+    return normalize(left) === normalize(right)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Current first, then the chat's workspace by recency, then other directories.
+ * @param {ListedSession[]} rows
+ * @returns {ListedSession[]}
+ */
+function orderListed(rows) {
+  const at = (row) => (typeof row.at === 'number' ? row.at : 0)
+  const current = rows.filter((row) => row.current === true)
+  const here = rows.filter((row) => row.current === false && row.here === true).sort((left, right) => at(right) - at(left))
+  const elsewhere = rows
+    .filter((row) => row.current === false && row.here === false)
+    .sort((left, right) => at(right) - at(left))
+  return [...current, ...here, ...elsewhere]
+}
+
+/**
  * @typedef {object} BridgeOptions
  * @property {any} agents        `ctx.agents` from the Host.
  * @property {object} config     Normalized plugin config.
@@ -59,6 +111,8 @@ export function describeWorkspace(workspace) {
  * @property {(ms: number) => void} [onTick]
  * @property {() => ({ provider: string, model: string, reasoningEffort?: string } | undefined)} [resolveAgentOptions]
  * @property {() => any} [sessionTitle] Host title service; `/list` shows these titles.
+ * @property {() => any} [sessionQuery] Host session catalog; `/list` enumerates the workspace with it.
+ * @property {() => any} [workspaceController] Host workspace controller; `/rmws` and `/rm` need it.
  */
 
 export class SessionBridge {
@@ -94,6 +148,17 @@ export class SessionBridge {
     this.workspaceRegistry = options.workspaceRegistry
     /** Host session-title service; titles are what `/list` has to show. */
     this.sessionTitle = options.sessionTitle
+    /**
+     * Host session catalog (`ctx.sessionQuery`). `/list` shows the whole workspace,
+     * not only the sessions this chat created, so it needs a listing of every session
+     * the host knows, headers included (`cwd` decides which workspace one belongs to).
+     */
+    this.sessionQuery = options.sessionQuery
+    /**
+     * Host workspace controller (`ctx.workspaceController`): it owns the durable
+     * remove/archive writes, and the registry is only the fallback for hosts without it.
+     */
+    this.workspaceController = options.workspaceController
     /** @type {{ provider: string, model: string } | undefined} */
     this.lastRoute = undefined
     /** @type {Map<string, { agent: any, handle: any, lastSeq: number }>} */
@@ -131,6 +196,18 @@ export class SessionBridge {
   /** @returns {any} */
   #sessionsService() {
     const value = typeof this.sessions === 'function' ? this.sessions() : this.sessions
+    return value ?? undefined
+  }
+
+  /** @returns {any} */
+  #sessionQueryService() {
+    const value = typeof this.sessionQuery === 'function' ? this.sessionQuery() : this.sessionQuery
+    return value ?? undefined
+  }
+
+  /** @returns {any} */
+  #workspaceControllerService() {
+    const value = typeof this.workspaceController === 'function' ? this.workspaceController() : this.workspaceController
     return value ?? undefined
   }
 
@@ -256,6 +333,100 @@ export class SessionBridge {
    */
   workspaceFor(conversationId) {
     return this.#workspaceOf(conversationId)
+  }
+
+  /**
+   * Every session that lives in one workspace directory, newest activity first.
+   *
+   * `/list` answers "what can I switch to here", so it mirrors the desktop sidebar:
+   * all top-level sessions whose `cwd` is the chat's workspace. Sessions this chat used
+   * from another directory are appended so a `/ws` switch never makes a line
+   * unreachable, and the chat's own record fills in what the catalog cannot name.
+   *
+   * Subagent sessions are skipped: they are a tool call's private history, not a line
+   * a human switches to, and they would otherwise swamp the list on any agentic turn.
+   * @param {string} conversationId
+   * @returns {Promise<{ rows: ListedSession[], workspace: { id?: string, path?: string, title?: string } | null }>}
+   */
+  async listWorkspaceSessions(conversationId) {
+    const workspace = this.#workspaceOf(conversationId)
+    const directory = typeof workspace?.path === 'string' ? workspace.path : ''
+    const chat = linesFor(conversationId)
+    const chatIds = new Set(chat.map((line) => line.sessionId))
+    const removed = removedSessions(conversationId)
+    const current = sessionFor(conversationId)
+    /** @type {Map<string, ListedSession>} */
+    const rows = new Map()
+    const query = this.#sessionQueryService()
+    /** @type {{ header?: any }[]} */
+    let records = []
+    try {
+      if (typeof query?.listSessions === 'function') records = await query.listSessions()
+    } catch (error) {
+      this.logger.warn?.(`could not list the host's sessions: ${String(error?.message ?? error)}`)
+    }
+    /** @type {string[]} */
+    const untitled = []
+    for (const record of Array.isArray(records) ? records : []) {
+      const header = record?.header ?? {}
+      const sessionId = typeof header.id === 'string' ? header.id : ''
+      if (sessionId === '' || removed.has(sessionId)) continue
+      // A subagent session and a forked child are not lines a human picks.
+      if (header.origin === 'subagent' || header.parentSession !== undefined) continue
+      const cwd = typeof header.cwd === 'string' ? header.cwd : ''
+      const here = directory !== '' && sameDirectory(cwd, directory)
+      // Elsewhere: only sessions this chat actually used are worth a row.
+      if (here === false && chatIds.has(sessionId) === false) continue
+      const cached = readSessionCache(sessionId) ?? {}
+      const at = cached.at ?? (typeof header.createdAt === 'number' ? header.createdAt : undefined)
+      rows.set(sessionId, {
+        sessionId,
+        current: sessionId === current,
+        used: chatIds.has(sessionId),
+        here,
+        ...(cached.title === undefined ? {} : { title: cached.title }),
+        ...(cached.turns === undefined ? {} : { turns: cached.turns }),
+        ...(at === undefined ? {} : { at }),
+      })
+      if (cached.title === undefined) untitled.push(sessionId)
+    }
+    if (untitled.length > 0) await this.#nameRows(untitled, rows)
+    // A line the chat remembers but the catalog already dropped (an older host without a
+    // query backend, or a session deleted from disk) still belongs in the list.
+    for (const line of chat) {
+      if (rows.has(line.sessionId) === true || removed.has(line.sessionId)) continue
+      rows.set(line.sessionId, {
+        sessionId: line.sessionId,
+        current: line.current,
+        used: true,
+        here: false,
+        ...(line.title === undefined ? {} : { title: line.title }),
+        ...(line.turns === undefined ? {} : { turns: line.turns }),
+        ...(line.at === undefined ? {} : { at: line.at }),
+      })
+    }
+    return { rows: orderListed([...rows.values()]), workspace }
+  }
+
+  /**
+   * Fill in the titles the projection cache could not give, from the host's title log.
+   * @param {string[]} sessionIds
+   * @param {Map<string, ListedSession>} rows
+   */
+  async #nameRows(sessionIds, rows) {
+    const query = this.#sessionQueryService()
+    if (typeof query?.readTitleSnapshots !== 'function') return
+    try {
+      const snapshots = await query.readTitleSnapshots(sessionIds)
+      for (const result of Array.isArray(snapshots) ? snapshots : []) {
+        if (result?.status !== 'fulfilled') continue
+        const title = result.value?.title
+        const row = rows.get(String(result.sessionId ?? result.value?.session?.id ?? ''))
+        if (row !== undefined && typeof title === 'string' && title.trim() !== '') row.title = title.trim()
+      }
+    } catch (error) {
+      this.logger.warn?.(`could not read session titles: ${String(error?.message ?? error)}`)
+    }
   }
 
   /**
@@ -447,7 +618,11 @@ export class SessionBridge {
   }
 
   /**
-   * Make an earlier session current again (`/use <n>`), resuming it lazily.
+   * Make one session current again (`/use <n>`), resuming it lazily.
+   *
+   * `/list` shows the whole workspace, so the target may be a session this chat never
+   * used before: adopting it is exactly what records it, and the previous current line
+   * moves into the history instead of being lost.
    * @param {string} conversationId
    * @param {string} sessionId
    */
@@ -455,7 +630,99 @@ export class SessionBridge {
     const entry = this.live.get(conversationId)
     this.live.delete(conversationId)
     if (entry?.handle?.dispose !== undefined) await entry.handle.dispose().catch(() => {})
+    rememberConversation(conversationId, sessionId)
     return adoptSession(conversationId, sessionId)
+  }
+
+  /**
+   * Delete one session for good (`/rm <n>`).
+   *
+   * "Delete" means both sides agree: the host archives the session (it stays on disk,
+   * but DSH stops listing it and any running turn is stopped), and the chat forgets it
+   * and remembers the deletion so `/list` does not resurrect it on the next read.
+   * @param {string} conversationId
+   * @param {string} sessionId
+   * @returns {Promise<{ deleted: boolean, archived: boolean }>}
+   */
+  async deleteSession(conversationId, sessionId) {
+    const entry = this.live.get(conversationId)
+    if (entry?.sessionId === sessionId) {
+      this.live.delete(conversationId)
+      try {
+        entry.unwatch?.()
+      } catch {}
+      if (entry.handle?.dispose !== undefined) await entry.handle.dispose().catch(() => {})
+    }
+    const archived = await this.#archiveSession(sessionId)
+    // A workspace session this chat never used has no line to forget, but the deletion
+    // still has to be remembered or the catalog would list it again.
+    forgetLineState(conversationId, sessionId)
+    markRemoved(conversationId, sessionId)
+    return { deleted: true, archived }
+  }
+
+  /**
+   * @param {string} sessionId
+   * @returns {Promise<boolean>}
+   */
+  async #archiveSession(sessionId) {
+    const controller = this.#workspaceControllerService()
+    try {
+      if (typeof controller?.archiveSession === 'function') {
+        await controller.archiveSession({ sessionId, stopActivity: true })
+        return true
+      }
+      const registry = this.#registry()
+      if (typeof registry?.archiveSession === 'function') {
+        await registry.archiveSession(sessionId, { stopActivity: true })
+        return true
+      }
+    } catch (error) {
+      this.logger.warn?.(`the host refused to archive ${sessionId}: ${String(error?.message ?? error)}`)
+      return false
+    }
+    this.logger.warn?.(`this host has no archive seam, so ${sessionId} stays visible in DSH`)
+    return false
+  }
+
+  /**
+   * Remove the registration of this chat's workspace (`/rmws`).
+   *
+   * Only the registration goes: files, the directory, and every session stay on disk,
+   * exactly like removing a project in the GUI. The chat then falls back to the host
+   * default and its next message opens a fresh session there.
+   * @param {string} conversationId
+   * @returns {Promise<{ deleted: boolean, title: string, path: string, reason?: string }>}
+   */
+  async deleteWorkspace(conversationId) {
+    const workspace = this.#workspaceOf(conversationId)
+    const workspaceId = typeof workspace?.id === 'string' ? workspace.id : ''
+    const title = typeof workspace?.title === 'string' ? workspace.title : ''
+    const path = typeof workspace?.path === 'string' ? workspace.path : ''
+    if (workspaceId === '') {
+      return { deleted: false, title, path, reason: '这条聊天现在用的是宿主默认目录，没有登记过的工作区可删。先 /ws 切到一个工作区。' }
+    }
+    const entry = this.live.get(conversationId)
+    this.live.delete(conversationId)
+    try {
+      entry?.unwatch?.()
+    } catch {}
+    if (entry?.handle?.dispose !== undefined) await entry.handle.dispose().catch(() => {})
+    const controller = this.#workspaceControllerService()
+    const registry = this.#registry()
+    try {
+      if (typeof controller?.delete === 'function') await controller.delete({ workspaceId })
+      else if (typeof registry?.delete === 'function') await registry.delete(workspaceId)
+      else return { deleted: false, title, path, reason: '这个宿主没有提供删除工作区的接口。' }
+    } catch (error) {
+      return { deleted: false, title, path, reason: String(/** @type {any} */ (error)?.message ?? error) }
+    }
+    // The chat must not keep pointing at a registration that no longer exists: the
+    // next message resolves the workspace again and opens a new session there.
+    setWorkspace(conversationId, null)
+    clearSession(conversationId)
+    this.logger.info?.(`removed workspace registration ${workspaceId} (${path}) at the chat's request`)
+    return { deleted: true, title, path }
   }
 
   /**

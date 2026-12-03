@@ -5,11 +5,18 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
-## [0.7.8] — unreleased
+## [0.7.9] — unreleased
+
+### Added
+
+- `/list` now shows the whole workspace instead of the chat's own lines: every top-level DSH session whose folder is the chat's workspace, newest first, with the session this chat is on marked `▶`, named with the host's title and its turn count and age. Subagent sessions and forked children are left out (they are a tool call's private history, not a line a human picks), and the sessions this chat used from another folder are appended under 「其它目录里本聊天用过的会话」 so a `/ws` switch never hides an old line. The catalog comes from `ctx.sessionQuery` (`listSessions` plus `readTitleSnapshots` for sessions the projection cache cannot name); a host without a session query falls back to the chat's own record, so `/list` degrades instead of breaking. `/use`, `/forget` and the new `/rm` all read the same list, so a number always means the same session in every command.
+- `/rm <n>` deletes a session: the host archives it (`ctx.workspaceController.archiveSession`, which stops a running turn and hides it from the desktop sidebar) and the chat forgets the line and remembers the deletion (`removed` in the record), so the workspace catalog cannot list it again. The session file stays on disk — DSH has no physical delete — and the reply says so.
+- `/rmws` deletes this chat's workspace registration (with a `/rmws yes` confirmation; a bare `/rmws` only explains what would happen). Only the registration goes: the folder, the files and every session stay on disk, exactly like removing a project in the GUI. The chat falls back to the host default, its next message opens a fresh session there, and the old sessions remain reachable through `/list` and `/use`.
 
 ### Fixed
 
 - `/list` counted one line for a chat that had used seven. The record keeps the current session plus a list of past ones, and every write replaces that list wholesale: re-pairing on 2026-12-02 rebuilt the record from scratch (`created session 7b898f61…`), and `clearSession`/`linesFor` pruned any line they could not prove held a conversation — so the six sessions of 2026-11-29 vanished from the phone even though their session files, titles and turn counts were still on disk. The mapping cannot be rebuilt from those files alone (nothing in a session says which chat it belonged to), so the plugin now writes it down twice: every turn appends to `lines.jsonl` under the state root (`src/state/line-journal.js`, never rewritten, so one bad write cannot take history with it), and a recovery pass re-reads the plugin's own logs (`created session X for conversation Y`, including the ones left in `dsh-wechat.bak-*` installs — early builds logged under `message`, later ones under `msg`, both are read) plus the legacy `wechat-<conversation>-<suffix>` folders under `~/.dsh/sessions`. `linesFor` merges those with the record, `clearSession` stores the merged list instead of pruning it, and a recovered line is listed only after the host cache confirms it holds a conversation. `/forget` now writes a tombstone (`forgotten` in the record) so a removed line cannot come back from the journal, and `test/line-journal.test.js` pins the log recovery, the session-folder recovery, the journal recovery, the tombstone and the workspace switch.
+- A state record that only remembered deletions (`removed`/`forgotten`) was dropped on read, so a deleted session or workspace registration came back on the next `/list`. `loadConversations` keeps such a record now, and `test/session-bridge.test.js` pins that a deleted session is not resurrected by the workspace catalog.
 
 ## [0.7.7] — unreleased
 

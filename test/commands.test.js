@@ -12,7 +12,7 @@ const { rememberConversation, linesFor, adoptSession, noteLine, forgetLine } = a
 
 /** @param {Partial<{ busy: boolean, cancelled: boolean, starts: number, workspace: { path: string, title: string }, queueCount: number }>} state */
 function makeRouter(state = /** @type {any} */ ({})) {
-  const calls = { new: 0, adopt: [], forget: [], cancel: 0, switch: [] }
+  const calls = { new: 0, adopt: [], forget: [], cancel: 0, switch: [], deleted: [], workspaceDeleted: 0 }
   const bridge = {
     sessionIdFor: () => 'wechat-dm_abc-1234',
     isBusy: () => state.busy === true,
@@ -34,6 +34,29 @@ function makeRouter(state = /** @type {any} */ ({})) {
     },
     workspaceFor: () => state.workspace ?? null,
     ...(state.lineMeta === undefined ? {} : { lineMetaFor: () => state.lineMeta }),
+    // The bridge's workspace catalog is optional: without it `/list` falls back to the
+    // chat's own record, which is exactly what a host without a session query needs.
+    ...(state.workspaceRows === undefined
+      ? {}
+      : {
+          listWorkspaceSessions: async () => ({ rows: state.workspaceRows, workspace: state.workspace ?? null }),
+        }),
+    ...(state.deleteSession === undefined
+      ? {}
+      : {
+          deleteSession: async (conversationId, sessionId) => {
+            calls.deleted.push(sessionId)
+            return state.deleteSession
+          },
+        }),
+    ...(state.deleteWorkspace === undefined
+      ? {}
+      : {
+          deleteWorkspace: async () => {
+            calls.workspaceDeleted += 1
+            return state.deleteWorkspace
+          },
+        }),
     switchWorkspace: async (conversationId, target) => {
       calls.switch.push(target)
       if (target === null) return { title: '', path: '' }
@@ -309,4 +332,83 @@ test('/config and /settings reach the runtime, and say so when it is not running
 
   const { router: bare } = makeRouter()
   assert.match(await bare.handle({ conversationId: 'c1', text: '/config' }), /运行时/)
+})
+
+test('/list enumerates the whole workspace and marks the current session', async () => {
+  const now = Date.now()
+  const { router } = makeRouter({
+    workspace: { id: 'ws-1', path: 'C:\\CODE\\WorkSpace\\dsh-wechat', title: 'dsh-wechat' },
+    workspaceRows: [
+      { sessionId: 'session-now', current: true, used: true, here: true, title: '现在的会话', turns: 3, at: now },
+      { sessionId: 'session-old', current: false, used: true, here: true, title: '以前的会话', turns: 5, at: now - 3_600_000 },
+      { sessionId: 'session-far', current: false, used: true, here: false, title: '别的目录', turns: 1, at: now - 7_200_000 },
+    ],
+  })
+
+  const reply = await router.handle({ conversationId: 'dm_ws_list', text: '/list' })
+  assert.match(reply, /工作区「dsh-wechat」的会话（共 3 条，最新在前）：/)
+  assert.match(reply, /^1\. ▶ 现在的会话（3 轮 · 刚刚）$/m)
+  assert.match(reply, /^2\.\s+以前的会话（5 轮 · 1 小时前）$/m)
+  assert.match(reply, /其它目录里本聊天用过的会话：/)
+  assert.match(reply, /^3\.\s+别的目录（1 轮 · 2 小时前）$/m)
+  assert.match(reply, /\/rm <序号> 删除/)
+})
+
+test('/use switches to a workspace session this chat never opened', async () => {
+  const { router, calls } = makeRouter({
+    workspace: { id: 'ws-1', path: 'C:\\CODE\\WorkSpace\\dsh-wechat', title: 'dsh-wechat' },
+    workspaceRows: [
+      { sessionId: 'session-now', current: true, used: true, here: true, title: '现在', turns: 1 },
+      { sessionId: 'session-other', current: false, used: false, here: true, title: '别人的会话', turns: 2 },
+    ],
+  })
+  // The real bridge adopts first and records after; the fake only has to accept a known id.
+  rememberConversation('dm_ws_use', 'session-other', '别人的会话')
+
+  const reply = await router.handle({ conversationId: 'dm_ws_use', text: '/use 2' })
+  assert.deepEqual(calls.adopt, ['session-other'])
+  assert.match(reply, /已切到第 2 条：别人的会话/)
+})
+
+test('/rm deletes a session through the bridge and says what stays on disk', async () => {
+  const { router, calls } = makeRouter({
+    workspace: { id: 'ws-1', path: 'C:\\CODE\\WorkSpace\\dsh-wechat', title: 'dsh-wechat' },
+    workspaceRows: [
+      { sessionId: 'session-now', current: true, used: true, here: true, title: '现在', turns: 1 },
+      { sessionId: 'session-doomed', current: false, used: false, here: true, title: '要删的会话', turns: 2 },
+    ],
+    deleteSession: { deleted: true, archived: true },
+  })
+
+  const reply = await router.handle({ conversationId: 'dm_rm', text: '/rm 2' })
+  assert.deepEqual(calls.deleted, ['session-doomed'])
+  assert.match(reply, /已删除第 2 条：要删的会话/)
+  assert.match(reply, /磁盘上的会话文件还在/)
+  assert.match(await router.handle({ conversationId: 'dm_rm', text: '/rm x' }), /用法：\/rm/)
+  assert.match(await router.handle({ conversationId: 'dm_rm', text: '/rm 9' }), /没有第 9 条会话/)
+})
+
+test('/rmws asks for confirmation before dropping the workspace registration', async () => {
+  const { router, calls } = makeRouter({
+    workspace: { id: 'ws-2', path: 'C:\\CODE\\WorkSpace\\yu-ai-learn', title: 'yu-ai-learn' },
+    deleteWorkspace: { deleted: true, title: 'yu-ai-learn', path: 'C:\\CODE\\WorkSpace\\yu-ai-learn' },
+  })
+
+  const ask = await router.handle({ conversationId: 'dm_rmws', text: '/rmws' })
+  assert.equal(calls.workspaceDeleted, 0, 'nothing is deleted before the user says yes')
+  assert.match(ask, /目录、文件、会话历史都留在磁盘上/)
+  assert.match(ask, /\/rmws yes/)
+
+  const done = await router.handle({ conversationId: 'dm_rmws', text: '/rmws yes' })
+  assert.equal(calls.workspaceDeleted, 1)
+  assert.match(done, /已删掉工作区登记：/)
+})
+
+test('/rm and /rmws say so when the host offers no seam', async () => {
+  const { router } = makeRouter({
+    workspace: { id: 'ws-2', path: 'C:\\CODE\\WorkSpace\\yu-ai-learn', title: 'yu-ai-learn' },
+    workspaceRows: [{ sessionId: 'session-x', current: true, used: true, here: true, title: '现在', turns: 1 }],
+  })
+  assert.match(await router.handle({ conversationId: 'dm_bare', text: '/rm 1' }), /没有提供删除会话的接口/)
+  assert.match(await router.handle({ conversationId: 'dm_bare', text: '/rmws yes' }), /没有提供删除工作区的接口/)
 })

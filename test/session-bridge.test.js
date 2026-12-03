@@ -8,7 +8,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-wechat-bridge-'))
 process.env.DSH_HOME = home
 
 const { SessionBridge } = await import('../src/bridge/session-bridge.js')
-const { loadConversations, linesFor } = await import('../src/state/conversations.js')
+const { loadConversations, linesFor, noteLine, rememberConversation } = await import('../src/state/conversations.js')
 
 const silent = { info: () => {}, warn: () => {}, error: () => {} }
 
@@ -533,5 +533,126 @@ test('a session the host refuses to reopen is replaced and the message still goe
   assert.equal(fake.log.created, 2, 'a fresh session replaces the broken one')
   assert.equal(result.sessionId, 'session-probe-2')
   assert.equal(loadConversations().conversations['wx-12'].sessionId, 'session-probe-2')
+  await bridge.dispose()
+})
+
+test('listing a workspace shows its sessions, newest first, and leaves subagents out', async () => {
+  const fake = createFakeController()
+  const catalog = [
+    { header: { id: 'session-old', cwd: 'C:\\CODE\\WorkSpace\\dsh-wechat', createdAt: 100 } },
+    { header: { id: 'session-new', cwd: 'c:\\code\\workspace\\dsh-wechat', createdAt: 300 } },
+    { header: { id: 'session-sub', cwd: 'C:\\CODE\\WorkSpace\\dsh-wechat', createdAt: 200, origin: 'subagent' } },
+    { header: { id: 'session-elsewhere', cwd: 'C:\\somewhere\\else', createdAt: 400 } },
+    { header: { id: 'session-child', cwd: 'C:\\CODE\\WorkSpace\\dsh-wechat', createdAt: 250, parentSession: 'session-old' } },
+  ]
+  const bridge = new SessionBridge({
+    agents: { get: () => undefined },
+    controller: fake.controller,
+    sessions: fake.sessionsService,
+    sessionQuery: () => ({ listSessions: async () => catalog }),
+    cwd: 'C:\\CODE\\WorkSpace\\dsh-wechat',
+    config: {},
+    logger: silent,
+    sleep: fastSleep,
+    sendText: async () => {},
+  })
+
+  const listed = await bridge.listWorkspaceSessions('wx-30')
+  assert.equal(listed.workspace?.path, 'C:\\CODE\\WorkSpace\\dsh-wechat')
+  assert.deepEqual(
+    listed.rows.map((row) => row.sessionId),
+    ['session-new', 'session-old'],
+    'the catalog wins: subagents, children and other directories stay out',
+  )
+  assert.equal(listed.rows[0].turns, undefined)
+  assert.equal(listed.rows[0].current, false)
+  await bridge.dispose()
+})
+
+test('a line from another directory is still listed after the chat moves workspace', async () => {
+  const bridge = new SessionBridge({
+    agents: { get: () => undefined },
+    controller: createFakeController().controller,
+    sessions: createFakeController().sessionsService,
+    sessionQuery: () => ({
+      listSessions: async () => [{ header: { id: 'session-elsewhere', cwd: 'C:\\somewhere\\else', createdAt: 400 } }],
+    }),
+    cwd: 'C:\\CODE\\WorkSpace\\dsh-wechat',
+    config: {},
+    logger: silent,
+    sleep: fastSleep,
+    sendText: async () => {},
+  })
+  rememberConversation('wx-31', 'session-home', 'home')
+  noteLine('wx-31', 'session-home', { title: 'home', turn: true, at: 100 })
+  rememberConversation('wx-31', 'session-elsewhere', 'elsewhere')
+  noteLine('wx-31', 'session-elsewhere', { title: 'elsewhere', turn: true, at: 400 })
+
+  const listed = await bridge.listWorkspaceSessions('wx-31')
+  assert.deepEqual(
+    listed.rows.map((row) => [row.sessionId, row.here, row.used]),
+    [
+      ['session-elsewhere', false, true],
+      ['session-home', false, true],
+    ],
+    'the chat keeps its own history reachable, marked as living elsewhere',
+  )
+  await bridge.dispose()
+})
+
+test('deleting a session archives it in the host and stops listing it here', async () => {
+  const archived = []
+  const bridge = new SessionBridge({
+    agents: { get: () => undefined },
+    controller: createFakeController().controller,
+    sessions: createFakeController().sessionsService,
+    workspaceController: () => ({ archiveSession: async (request) => archived.push(request) }),
+    sessionQuery: () => ({
+      listSessions: async () => [{ header: { id: 'session-x', cwd: 'C:\\CODE\\WorkSpace\\dsh-wechat', createdAt: 5 } }],
+    }),
+    cwd: 'C:\\CODE\\WorkSpace\\dsh-wechat',
+    config: {},
+    logger: silent,
+    sleep: fastSleep,
+    sendText: async () => {},
+  })
+  rememberConversation('wx-32', 'session-x', 'x')
+  noteLine('wx-32', 'session-x', { title: 'x', turn: true })
+
+  assert.deepEqual(await bridge.deleteSession('wx-32', 'session-x'), { deleted: true, archived: true })
+  assert.deepEqual(archived, [{ sessionId: 'session-x', stopActivity: true }])
+  assert.deepEqual(linesFor('wx-32'), [])
+  const listed = await bridge.listWorkspaceSessions('wx-32')
+  assert.deepEqual(listed.rows.map((row) => row.sessionId), [], 'the catalog must not resurrect it')
+  await bridge.dispose()
+})
+
+test('deleting the workspace removes only the registration', async () => {
+  const removed = []
+  const bridge = new SessionBridge({
+    agents: { get: () => undefined },
+    controller: createFakeController().controller,
+    sessions: createFakeController().sessionsService,
+    workspaceController: () => ({ delete: async (request) => removed.push(request) }),
+    workspaceRegistry: () => ({ list: () => [], get: () => undefined }),
+    config: {},
+    logger: silent,
+    sleep: fastSleep,
+    sendText: async () => {},
+  })
+  await bridge.switchWorkspace('wx-33', { id: 'ws-9', path: 'C:\\CODE\\WorkSpace\\work', title: 'work' })
+  rememberConversation('wx-33', 'session-y', 'y')
+  noteLine('wx-33', 'session-y', { title: 'y', turn: true })
+
+  const result = await bridge.deleteWorkspace('wx-33')
+  assert.equal(result.deleted, true)
+  assert.equal(result.title, 'work')
+  assert.deepEqual(removed, [{ workspaceId: 'ws-9' }])
+  assert.equal(bridge.workspaceFor('wx-33'), null, 'the chat falls back to the host default')
+  assert.deepEqual(
+    linesFor('wx-33').map((line) => [line.sessionId, line.current]),
+    [['session-y', false]],
+    'the old session is still on disk, so the chat keeps it reachable but not current',
+  )
   await bridge.dispose()
 })

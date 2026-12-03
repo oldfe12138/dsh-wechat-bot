@@ -35,6 +35,7 @@ import { appendLine, journalLines, recoveredLines } from './line-journal.js'
  * @property {number} [lastUsedAt]
  * @property {string[]} [lines] sessions this chat used before `sessionId`, newest first
  * @property {string[]} [forgotten] sessions `/forget` removed, which must stay removed
+ * @property {string[]} [removed] sessions `/rm` deleted, which must not be listed again
  * @property {Record<string, LineInfo>} [info] per-session title/turn bookkeeping
  * @property {ConversationWorkspace} [workspace] where this chat's sessions live
  */
@@ -108,7 +109,13 @@ export function loadConversations() {
     const hasSession = typeof record?.sessionId === 'string' && record.sessionId !== ''
     const hasWorkspace = record?.workspace !== undefined && record.workspace !== null
     const hasLines = Array.isArray(record?.lines) && record.lines.length > 0
-    if (hasSession || hasWorkspace || hasLines) clean[conversationId] = record
+    // A chat that only remembers deletions (`/rm`, `/forget`) still owns state: dropping
+    // that record would let the deleted sessions and workspaces come back on the next
+    // `/list`, because nothing would be left to say "these are gone".
+    const hasMarks =
+      (Array.isArray(record?.removed) && record.removed.length > 0) ||
+      (Array.isArray(record?.forgotten) && record.forgotten.length > 0)
+    if (hasSession || hasWorkspace || hasLines || hasMarks) clean[conversationId] = record
   }
   return { conversations: clean }
 }
@@ -423,6 +430,38 @@ export function forgetConversation(conversationId) {
  */
 export function sessionFor(conversationId) {
   return loadConversations().conversations[conversationId]?.sessionId ?? null
+}
+
+/**
+ * Sessions this chat deleted outright (`/rm`), which must not come back into `/list`.
+ *
+ * `/list` no longer lists only this chat's own lines: it lists the workspace, so a
+ * session deleted here would reappear on the next read unless the deletion itself is
+ * remembered. `forgotten` is not enough — it means "stop counting this as one of my
+ * lines", while a removed session must also disappear from the workspace catalog.
+ * @param {string} conversationId
+ * @returns {Set<string>}
+ */
+export function removedSessions(conversationId) {
+  const record = loadConversations().conversations[conversationId]
+  const ids = record?.removed
+  return new Set(Array.isArray(ids) ? ids.filter((id) => typeof id === 'string' && id !== '') : [])
+}
+
+/**
+ * Remember that a session was deleted from this chat.
+ * @param {string} conversationId
+ * @param {string} sessionId
+ */
+export function markRemoved(conversationId, sessionId) {
+  const { conversations } = loadConversations()
+  const record = conversations[conversationId] ?? { createdAt: Date.now() }
+  const removed = (record.removed ?? []).filter((id) => id !== sessionId)
+  removed.push(sessionId)
+  record.removed = removed.slice(-MAX_LINES)
+  record.lastUsedAt = Date.now()
+  conversations[conversationId] = record
+  saveConversations(conversations)
 }
 
 /**

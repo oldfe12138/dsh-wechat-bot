@@ -286,6 +286,12 @@ export class Runtime {
       controller: () => this.ctx.get?.('sessionController'),
       sessions: () => this.ctx.get?.('sessions'),
       workspaceRegistry: () => this.ctx.get?.('workspaceRegistry'),
+      // `/list` enumerates the whole workspace, so the bridge needs the host's session
+      // catalog (headers only: `cwd` decides which workspace a session belongs to).
+      sessionQuery: () => this.ctx.get?.('sessionQuery'),
+      // `/rmws` and `/rm` write through the controller, which owns the durable
+      // remove/archive semantics; the registry above is only the fallback.
+      workspaceController: () => this.ctx.get?.('workspaceController'),
       // `/list` must show titles, not session ids; the host folds them from
       // `session/title` events and exposes them through this service.
       sessionTitle: () => this.ctx.get?.('sessionTitle'),

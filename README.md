@@ -4,7 +4,7 @@
 
 Drive a [DeepSeek Harness](https://github.com/deepseek-ai) agent from personal WeChat: scan a QR code, send a message, watch the agent work on the machine at home, answer its approval prompts from your phone, and get the file it produced back in the chat.
 
-> Status: **M7 — packaged.** Transport, pairing, the session bridge, approvals, in-chat queueing, the return leg (long code blocks become files, `/send <path>`), inbound attachments, `/config` and a **设置 → 微信 tab** all work on a live host. Pairing and sign-out happen in DSH itself now: the tab shows the QR, the connection state and where the settings file is, so a market install needs no terminal at all (`/wechat-pair` and `/config` remain for chat-only setups). Configuration lives in `~/.dsh/dsh-wechat/config.jsonc` — one commented line per key, see [Configuration](#configuration). See [docs/15-设置页.md](docs/15-设置页.md) for the tab, [docs/11-配置与设置页.md](docs/11-配置与设置页.md) for why `/config` came first, and [docs/04-M3-会话桥接.md](docs/04-M3-会话桥接.md), [docs/05-M4-审批与问答.md](docs/05-M4-审批与问答.md), [docs/08-并发消息与排队.md](docs/08-并发消息与排队.md), [docs/09-产物与文件回传.md](docs/09-产物与文件回传.md), [docs/10-入站媒体.md](docs/10-入站媒体.md), [docs/14-上架插件市场.md](docs/14-上架插件市场.md) for the rest. Slash commands (`/new` `/list` `/use` `/forget` `/status` `/cancel` `/send` `/ws` `/queue` `/drop` `/config` `/diag` `/help`) answer without spending tokens.
+> Status: **M7 — packaged.** Transport, pairing, the session bridge, approvals, in-chat queueing, the return leg (long code blocks become files, `/send <path>`), inbound attachments, `/config` and a **设置 → 微信 tab** all work on a live host. Pairing and sign-out happen in DSH itself now: the tab shows the QR, the connection state and where the settings file is, so a market install needs no terminal at all (`/wechat-pair` and `/config` remain for chat-only setups). Configuration lives in `~/.dsh/dsh-wechat/config.jsonc` — one commented line per key, see [Configuration](#configuration). See [docs/15-设置页.md](docs/15-设置页.md) for the tab, [docs/11-配置与设置页.md](docs/11-配置与设置页.md) for why `/config` came first, and [docs/04-M3-会话桥接.md](docs/04-M3-会话桥接.md), [docs/05-M4-审批与问答.md](docs/05-M4-审批与问答.md), [docs/08-并发消息与排队.md](docs/08-并发消息与排队.md), [docs/09-产物与文件回传.md](docs/09-产物与文件回传.md), [docs/10-入站媒体.md](docs/10-入站媒体.md), [docs/14-上架插件市场.md](docs/14-上架插件市场.md) for the rest. Slash commands (`/new` `/list` `/use` `/rm` `/forget` `/rmws` `/status` `/cancel` `/send` `/ws` `/queue` `/drop` `/config` `/diag` `/help`) answer without spending tokens.
 
 > **个人自用项目 / A personal tool.** 这个插件是作者自己用的工具，顺手开源：没有商业支持、
 > 没有可用性承诺、没有安全审计。**请只在你自己的账号和自己的机器上使用**；因使用本项目造成的
@@ -111,13 +111,13 @@ The file is written back in schema order, so hand-written notes are replaced by 
 
 ## Commands
 
-`/new` `/list` `/use <n>` `/forget <n>` `/ws [n|path]` `/status` `/cancel` `/send <path>` `/queue` `/drop <n>` `/config [key] [value]` `/diag` `/help`
+`/new` `/list` `/use <n>` `/rm <n>` `/forget <n>` `/rmws` `/ws [n|path]` `/status` `/cancel` `/send <path>` `/queue` `/drop <n>` `/config [key] [value]` `/diag` `/help`
 
 Write while a turn is running and the plugin answers with where that turn is (`已 2m10s，正在跑 pwsh`), then asks whether to queue yours: `1` queues it, `2` drops it, and silence for `queueAskTimeoutMs` queues it anyway. When the running turn ends, the queue drains one message at a time, each prefixed with `▶ 接着做排队中的这条：…`; a queued message keeps the attachment paths its turn was built from. `/queue` shows what is waiting and `/drop 2` removes the second entry. Set `queueAsk: false` to skip the question.
 
 Code that does not belong on a phone becomes a file: a fenced block over `codeFileMinChars` is written to `<workspace>/.wechat-outbox/` and uploaded, and the chat keeps a `📎 代码已转成文件：…` line in its place. `/send report.md` pushes any local file (relative paths resolve against the chat's workspace, 25 MiB ceiling); ask the agent for a path and then send it back, rather than pasting a table into the chat.
 
-`/list` names each line the way DSH titled it (`1. ▶ 修脚本（9 轮 · 3 分钟前）`) instead of showing a session id, counts only lines that actually hold a conversation, and `/forget 2` drops one. Lines recorded by older builds get their title backfilled from DSH's own projection cache on first sight.
+`/list` shows the whole workspace, not just this chat: every top-level DSH session whose folder is the chat's workspace, newest first, `▶` marking the one you are on (`1. ▶ 修脚本（9 轮 · 3 分钟前）`). Subagent sessions are left out; the sessions this chat used from another folder are appended under 「其它目录里本聊天用过的会话」 after a `/ws` switch. `/use 2` switches to any of them, `/rm 2` deletes one (it is archived in DSH, so the sidebar stops showing it, and the chat forgets it — the file stays on disk), and `/forget 2` only drops it from this chat's record. Hosts without a session query fall back to the chat's own lines, which older builds get backfilled from DSH's projection cache on first sight.
 
 The agent can send files too: `wechat_send_file` takes a `path` (and an optional `caption`), so 「把 report.md 发给我」 uploads the file instead of describing it. It only works for a session that started in WeChat — another conversation gets an error rather than guessing which chat to push to — and it respects the same 25 MiB ceiling and send pacing as `/send`.
 
@@ -128,7 +128,9 @@ DSH already knows, `▶` marks the one this chat uses; `/ws 2` switches to the s
 goes back to the host default, and `/ws C:\path\to\repo` takes a folder directly. The switch
 takes effect on the next message — a session's directory is fixed when the host creates it,
 so the current session is dropped and the next one opens in the new folder (the old one stays
-reachable through `/use`).
+reachable through `/use`). `/rmws` removes this chat's workspace registration with the same
+meaning as removing a project in the GUI: the folder, its files and every session stay on disk,
+and a bare `/rmws` only explains that before asking for `/rmws yes`.
 
 WeChat is one message at a time: a turn cannot be interrupted by the next line, so the plugin
 never pretends otherwise — see the paragraph above for what it does instead.
