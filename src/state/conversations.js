@@ -57,7 +57,7 @@ function holdsConversation(record, sessionId) {
  * Remember something about one session line.
  * @param {string} conversationId
  * @param {string} sessionId
- * @param {{ title?: string, turn?: boolean, turns?: number }} patch
+ * @param {{ title?: string, turn?: boolean, turns?: number, at?: number }} patch
  */
 export function noteLine(conversationId, sessionId, patch) {
   if (typeof sessionId !== 'string' || sessionId === '') return null
@@ -69,7 +69,9 @@ export function noteLine(conversationId, sessionId, patch) {
   // Backfilled counts come from the host cache and may be larger than what this
   // process observed; they must never go backwards.
   if (patch.turns !== undefined && patch.turns > (info.turns ?? 0)) info.turns = patch.turns
-  info.at = Date.now()
+  // A backfilled timestamp is the session's real last activity, which is more
+  // useful in `/list` than the moment the backfill ran.
+  info.at = patch.at ?? Date.now()
   record.info = { ...(record.info ?? {}), [sessionId]: info }
   conversations[conversationId] = record
   saveConversations(conversations)

@@ -5,6 +5,12 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.7.6] — unreleased
+
+### Fixed
+
+- A backfilled line now carries the session's real last-activity time. `noteLine` accepted only a turn delta, so a title recovered from the host cache was stamped with the moment the backfill ran — `/list` said 「刚刚」 for a chat last used yesterday. `noteLine` takes `at` now and `lineMetaFor` passes the cached `lastPromptAt`.
+
 ## [0.7.5] — unreleased
 
 ### Fixed

@@ -838,7 +838,11 @@ export class SessionBridge {
       if (cached.at !== undefined) meta.at = cached.at
     }
     if (meta.title !== undefined || meta.turns !== undefined) {
-      noteLine(conversationId, sessionId, { ...(meta.title === undefined ? {} : { title: meta.title }), ...(meta.turns === undefined ? {} : { turns: meta.turns }) })
+      noteLine(conversationId, sessionId, {
+        ...(meta.title === undefined ? {} : { title: meta.title }),
+        ...(meta.turns === undefined ? {} : { turns: meta.turns }),
+        ...(meta.at === undefined ? {} : { at: meta.at }),
+      })
     }
     return meta
   }
