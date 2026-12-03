@@ -11,6 +11,7 @@
 import { readJsonSync, writeJsonAtomicSync } from './store.js'
 import { STATE_FILE } from './paths.js'
 import { readSessionCache } from './session-cache.js'
+import { appendLine, journalLines, recoveredLines } from './line-journal.js'
 
 /**
  * @typedef {object} ConversationWorkspace
@@ -33,6 +34,7 @@ import { readSessionCache } from './session-cache.js'
  * @property {number} [createdAt]
  * @property {number} [lastUsedAt]
  * @property {string[]} [lines] sessions this chat used before `sessionId`, newest first
+ * @property {string[]} [forgotten] sessions `/forget` removed, which must stay removed
  * @property {Record<string, LineInfo>} [info] per-session title/turn bookkeeping
  * @property {ConversationWorkspace} [workspace] where this chat's sessions live
  */
@@ -74,6 +76,9 @@ export function noteLine(conversationId, sessionId, patch) {
   info.at = patch.at ?? Date.now()
   record.info = { ...(record.info ?? {}), [sessionId]: info }
   conversations[conversationId] = record
+  // The line list is replaced wholesale on every write, so one bad write loses it;
+  // the journal is the copy that cannot be lost that way.
+  appendLine(conversationId, sessionId, info.at)
   saveConversations(conversations)
   return info
 }
@@ -133,15 +138,20 @@ export function rememberConversation(conversationId, sessionId, title) {
     lines.unshift(previousSession)
   }
   const kept = lines.slice(0, MAX_LINES)
+  // Coming back to a line the user asked us to forget is not a resurrection: only
+  // `/forget` writes this list, and it is cleared by the same chat's next use.
+  const forgotten = (previous?.forgotten ?? []).filter((id) => id !== sessionId)
   conversations[conversationId] = {
     sessionId,
     ...(kept.length === 0 ? {} : { lines: kept }),
+    ...(forgotten.length === 0 ? {} : { forgotten }),
     ...trimInfo(previous?.info, [sessionId, ...kept]),
     ...(title === undefined ? (previous?.title === undefined ? {} : { title: previous.title }) : { title }),
     ...(previous?.workspace === undefined ? {} : { workspace: previous.workspace }),
     createdAt: previous?.createdAt ?? Date.now(),
     lastUsedAt: Date.now(),
   }
+  appendLine(conversationId, sessionId)
   saveConversations(conversations)
   return conversations[conversationId]
 }
@@ -163,6 +173,80 @@ function holdsLine(record, sessionId) {
   if (holdsConversation(record, sessionId)) return true
   const cached = readSessionCache(sessionId)
   return cached !== null && ((cached.turns ?? 0) > 0 || cached.title !== undefined)
+}
+
+/**
+ * @typedef {object} KnownSession
+ * @property {string | undefined} current
+ * @property {string[]} ids current first, then the past lines newest first
+ * @property {Map<string, 'state' | 'history'>} origins
+ */
+
+/**
+ * Every session this chat is known to have used, current first.
+ *
+ * `lines` only carries what the last write happened to remember: a re-pair or a write
+ * landing before the host cache exists can drop a session that definitely held a
+ * conversation. The journal and the recovery pass re-add those, so history the user
+ * can still resume from the desktop GUI stays visible on the phone.
+ * @param {ConversationRecord | undefined} record
+ * @param {string} conversationId
+ * @returns {KnownSession}
+ */
+function knownSessions(record, conversationId) {
+  const current = typeof record?.sessionId === 'string' && record.sessionId !== '' ? record.sessionId : undefined
+  /** @type {Map<string, 'state' | 'history'>} */
+  const origins = new Map()
+  /** @type {string[]} */
+  const ids = []
+  const push = (id, origin) => {
+    if (origins.has(id)) return
+    origins.set(id, origin)
+    ids.push(id)
+  }
+  if (current !== undefined) push(current, 'state')
+  for (const id of record?.lines ?? []) if (typeof id === 'string' && id !== '') push(id, 'state')
+  /** @type {{ sessionId: string, at?: number }[]} */
+  const extra = []
+  for (const entry of [...journalLines(conversationId), ...recoveredLines(conversationId)]) {
+    if (origins.has(entry.sessionId)) continue
+    origins.set(entry.sessionId, 'history')
+    extra.push(entry)
+  }
+  extra.sort((left, right) => (right.at ?? 0) - (left.at ?? 0))
+  for (const entry of extra) ids.push(entry.sessionId)
+  const forgotten = new Set(record?.forgotten ?? [])
+  return { current, ids: ids.filter((id) => forgotten.has(id) === false), origins }
+}
+
+/**
+ * Whether a known session may be listed.
+ *
+ * A line the record already listed was trusted by a build that knew more than the
+ * cache does now; a line recovered from the logs is only a claim that the session
+ * was created, so the host cache gets to veto it.
+ * @param {ConversationRecord} record
+ * @param {string} sessionId
+ * @param {'state' | 'history'} origin
+ */
+function keepsLine(record, sessionId, origin) {
+  if (origin === 'state') return holdsLine(record, sessionId)
+  if (record.info?.[sessionId] !== undefined) return holdsLine(record, sessionId)
+  const cached = readSessionCache(sessionId)
+  return cached !== null && ((cached.turns ?? 0) > 0 || cached.title !== undefined)
+}
+
+/**
+ * The lines worth showing: current first, at most `cap` of them.
+ * @param {KnownSession} known
+ * @param {ConversationRecord} record
+ * @param {number} [cap]
+ */
+function listedIds(known, record, cap = MAX_LINES) {
+  const ids = known.ids.filter((id) => keepsLine(record, id, known.origins.get(id) ?? 'history'))
+  const current = known.current !== undefined && ids.includes(known.current) ? [known.current] : []
+  const past = ids.filter((id) => current.includes(id) === false)
+  return [...current, ...past.slice(0, cap)]
 }
 
 /**
@@ -222,7 +306,7 @@ export function adoptSession(conversationId, sessionId) {
   const { conversations } = loadConversations()
   const record = conversations[conversationId]
   if (record === undefined) return false
-  const known = [record.sessionId, ...(record.lines ?? [])].filter((id) => typeof id === 'string' && id !== '')
+  const known = knownSessions(record, conversationId).ids
   if (known.includes(sessionId) === false) return false
   rememberConversation(conversationId, sessionId)
   return true
@@ -240,11 +324,11 @@ export function clearSession(conversationId) {
   const { conversations } = loadConversations()
   const record = conversations[conversationId]
   if (record === undefined) return false
-  const known = [record.sessionId, ...(record.lines ?? [])].filter((id) => typeof id === 'string' && id !== '')
-  const unique = known.filter((id, index) => known.indexOf(id) === index)
   // A line that never held a message is not worth returning to: `/ws` and `/new`
   // both land here, and keeping empty sessions made `/list` show phantom entries.
-  const lines = unique.filter((id) => holdsLine(record, id)).slice(0, MAX_LINES)
+  // The merged view is what gets stored, so dropping the current session can no
+  // longer take a line the record had forgotten along with it.
+  const lines = listedIds(knownSessions(record, conversationId), record)
   delete record.sessionId
   if (lines.length === 0) delete record.lines
   else record.lines = lines
@@ -271,13 +355,16 @@ export function forgetLine(conversationId, sessionId) {
   const { conversations } = loadConversations()
   const record = conversations[conversationId]
   if (record === undefined) return false
-  const known = record.sessionId === sessionId || (record.lines ?? []).includes(sessionId)
+  const known = knownSessions(record, conversationId).ids.includes(sessionId)
   if (known === false) return false
   const wasCurrent = record.sessionId === sessionId
   const lines = (record.lines ?? []).filter((id) => id !== sessionId)
   if (wasCurrent) delete record.sessionId
   if (lines.length === 0) delete record.lines
   else record.lines = lines
+  // History recovered from the journal must not reappear after the user removed it,
+  // so the removal itself is remembered instead of the line.
+  record.forgotten = [...(record.forgotten ?? []).filter((id) => id !== sessionId), sessionId].slice(-MAX_LINES)
   // The current session keeps its bookkeeping even though it is not in `lines`.
   const living = [record.sessionId, ...lines].filter((id) => typeof id === 'string' && id !== '')
   const trimmed = trimInfo(record.info, living)
@@ -297,15 +384,24 @@ export function forgetLine(conversationId, sessionId) {
 export function linesFor(conversationId) {
   const record = loadConversations().conversations[conversationId]
   if (record === undefined) return []
-  const current = typeof record.sessionId === 'string' && record.sessionId !== '' ? record.sessionId : undefined
-  const past = (record.lines ?? []).filter((id) => id !== current)
-  const ids = (current === undefined ? past : [current, ...past]).filter((id) => holdsLine(record, id))
-  return ids.map((sessionId, index) => {
+  const known = knownSessions(record, conversationId)
+  const ids = listedIds(known, record)
+  return ids.map((sessionId) => {
     const info = record.info?.[sessionId]
-    const line = { sessionId, current: index === 0 && current !== undefined }
+    const line = { sessionId, current: known.current !== undefined && sessionId === known.current }
     if (typeof info?.title === 'string' && info.title !== '') line.title = info.title
     if (info?.turns !== undefined) line.turns = info.turns
     if (info?.at !== undefined) line.at = info.at
+    // A recovered line has no bookkeeping of its own; the host cache is what makes it
+    // show a name instead of a UUID.
+    if (line.title === undefined || line.turns === undefined) {
+      const cached = readSessionCache(sessionId)
+      if (cached !== null) {
+        if (line.title === undefined && cached.title !== undefined) line.title = cached.title
+        if (line.turns === undefined && cached.turns !== undefined) line.turns = cached.turns
+        if (line.at === undefined && cached.at !== undefined) line.at = cached.at
+      }
+    }
     return line
   })
 }

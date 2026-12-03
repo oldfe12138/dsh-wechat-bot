@@ -5,6 +5,12 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.7.8] — unreleased
+
+### Fixed
+
+- `/list` counted one line for a chat that had used seven. The record keeps the current session plus a list of past ones, and every write replaces that list wholesale: re-pairing on 2026-12-02 rebuilt the record from scratch (`created session 7b898f61…`), and `clearSession`/`linesFor` pruned any line they could not prove held a conversation — so the six sessions of 2026-11-29 vanished from the phone even though their session files, titles and turn counts were still on disk. The mapping cannot be rebuilt from those files alone (nothing in a session says which chat it belonged to), so the plugin now writes it down twice: every turn appends to `lines.jsonl` under the state root (`src/state/line-journal.js`, never rewritten, so one bad write cannot take history with it), and a recovery pass re-reads the plugin's own logs (`created session X for conversation Y`, including the ones left in `dsh-wechat.bak-*` installs — early builds logged under `message`, later ones under `msg`, both are read) plus the legacy `wechat-<conversation>-<suffix>` folders under `~/.dsh/sessions`. `linesFor` merges those with the record, `clearSession` stores the merged list instead of pruning it, and a recovered line is listed only after the host cache confirms it holds a conversation. `/forget` now writes a tombstone (`forgotten` in the record) so a removed line cannot come back from the journal, and `test/line-journal.test.js` pins the log recovery, the session-folder recovery, the journal recovery, the tombstone and the workspace switch.
+
 ## [0.7.7] — unreleased
 
 ### Fixed
