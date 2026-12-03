@@ -177,6 +177,7 @@ export class CommandRouter {
       ...line,
       ...(meta.title === undefined ? {} : { title: meta.title }),
       ...(line.turns === undefined && meta.turns !== undefined ? { turns: meta.turns } : {}),
+      ...(line.at === undefined && meta.at !== undefined ? { at: meta.at } : {}),
     }
   }
 
@@ -295,7 +296,7 @@ export class CommandRouter {
 function describeLine(line) {
   const title = typeof line.title === 'string' && line.title !== '' ? line.title : '（未命名）'
   const facts = []
-  if (line.current !== true && typeof line.turns === 'number' && line.turns > 0) facts.push(`${line.turns} 轮`)
+  if (typeof line.turns === 'number' && line.turns > 0) facts.push(`${line.turns} 轮`)
   if (typeof line.at === 'number') facts.push(formatAge(line.at))
   if (line.title === undefined) facts.push(shortId(line.sessionId))
   return facts.length === 0 ? title : `${title}（${facts.join(' · ')}）`

@@ -5,6 +5,12 @@ All notable changes to this project. The format loosely follows
 semver: the plugin targets DSH `0.2.x`, so a `0.x` minor may add commands but
 never silently changes what an existing command means.
 
+## [0.7.7] — unreleased
+
+### Fixed
+
+- The first `/list` of a backfilled line dropped its age: `#nameLine` merged the cached title and turn count but not `at`, so the row read `Greeting（9 轮）` and only the *next* call had a timestamp. All three are merged now, the turn count is printed for the current line too, and `test/commands.test.js` pins the `5 轮 · 3 分钟前` shape.
+
 ## [0.7.6] — unreleased
 
 ### Fixed

@@ -206,9 +206,10 @@ test('line history is deduplicated and capped', () => {
 test('/list backfills a title from the host cache for a legacy line', async () => {
   rememberConversation('dm_backfill', 'session-legacy')
   // No noteLine: this chat was recorded by an older build that kept no bookkeeping.
-  const { router } = makeRouter({ lineMeta: { title: '宿主里聊过的标题', turns: 5 } })
+  const { router } = makeRouter({ lineMeta: { title: '宿主里聊过的标题', turns: 5, at: Date.now() - 3 * 60_000 } })
   const reply = await router.handle({ conversationId: 'dm_backfill', text: '/list' })
   assert.match(reply, /宿主里聊过的标题/)
+  assert.match(reply, /5 轮 · 3 分钟前/)
   assert.doesNotMatch(reply, /session-legacy/)
 })
 
